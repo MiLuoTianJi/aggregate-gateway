@@ -124,15 +124,22 @@ class RouteChainTest(unittest.TestCase):
         self.request("my-gateway")
         self.assertEqual(provider.calls, ["m"])
 
-    def test_failed_member_is_temporarily_cooled_and_then_retried(self):
-        self.provider("flaky", "m", lambda model: (_ for _ in ()).throw(RuntimeError("boom")))
+    def test_failed_member_stays_disabled_until_manual_requeue(self):
+        flaky = self.provider("flaky", "m", lambda model: (_ for _ in ()).throw(RuntimeError("boom")))
         self.provider("stable", "m")
         self.set_chain("flaky/m", "stable/m")
         self.request()
         state = self.manager.unified_route_state()
-        self.assertIn("flaky/m", [item["publicId"] for item in state["status"] if not item["ready"]])
-        self.manager.reset_route_health()
+        entry = next(item for item in state["status"] if item["publicId"] == "flaky/m")
+        self.assertFalse(entry["ready"])
+        self.assertTrue(entry["disabled"])
+        # Second request never retries flaky automatically
+        self.request()
+        self.assertEqual(flaky.calls, ["m"])
+        self.assertTrue(self.manager.requeue_route_health("flaky/m"))
         self.assertTrue(self.manager.unified_route_state()["status"][0]["ready"])
+        self.request()
+        self.assertEqual(flaky.calls, ["m", "m"])
 
     def test_omni_route_aliases_share_one_chain(self):
         provider = self.provider("one", "m")

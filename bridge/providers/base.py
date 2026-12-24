@@ -34,7 +34,7 @@ def is_free_model(item):
         return True
     for key in ("multiplier", "providerMultiplier"):
         value = item.get(key)
-        if value is not None:
+        if value is not None and not isinstance(value, bool):
             try:
                 if float(value) == 0:
                     return True
@@ -68,6 +68,7 @@ def normalize_model(item, provider_key):
         "logoUrl": str(item.get("logoUrl") or "").strip(),
         "maxAllowedSize": item.get("maxAllowedSize"),
         "tier": item.get("tier") or "",
+        "free": item["free"] if isinstance(item.get("free"), bool) else None,
         "callable": item.get("callable", True) is not False,
     }
 
@@ -561,11 +562,9 @@ class ProviderManager:
         return re.sub(r"[^a-z0-9._-]", "", name)[:60] or "omniroute"
 
     def _route_health(self):
-        """Live cooldowns only; a quota stop must expire instead of excluding a model forever."""
-        now = time.time()
+        """Failed chain entries stay disabled until the user explicitly re-queues them."""
         with self._route_health_lock:
-            return {ref: dict(entry) for ref, entry in self._route_health_state().items()
-                    if float(entry.get("coolUntil") or 0) > now}
+            return {ref: dict(entry) for ref, entry in self._route_health_state().items()}
 
     def _route_health_state(self):
         state = getattr(self, "_route_health_state_data", None)
@@ -577,14 +576,20 @@ class ProviderManager:
         now = time.time()
         with self._route_health_lock:
             state = self._route_health_state()
-            ttl = 600 if empty else 60
             previous = state.get(ref) or {}
             state[ref] = {
-                "coolUntil": now + ttl,
+                "coolUntil": 0,
                 "failures": int(previous.get("failures") or 0) + 1,
                 "empty": bool(empty),
-                "note": "额度已用尽，暂停 10 分钟" if empty else "最近调用失败，暂停 60 秒",
+                "disabled": True,
+                "failedAt": now,
+                "note": "额度已用尽，需手动重新加入队列" if empty else "最近调用失败，已暂停自动重试，需手动重新加入队列",
             }
+
+    def requeue_route_health(self, ref):
+        """Explicitly re-enable one model in the unified chain; returns True if it was disabled."""
+        with self._route_health_lock:
+            return self._route_health_state().pop(ref, None) is not None
 
     def note_route_success(self, ref):
         with self._route_health_lock:
@@ -614,6 +619,7 @@ class ProviderManager:
             elif ref in health:
                 reason = health[ref].get("note") or "最近调用失败，暂时冷却"
             entries.append({"publicId": ref, "model": item, "ready": not reason, "reason": reason,
+                            "disabled": bool(health.get(ref, {}).get("disabled")),
                             "coolUntil": health.get(ref, {}).get("coolUntil")})
         return entries
 
@@ -627,6 +633,7 @@ class ProviderManager:
             "ready": sum(1 for entry in entries if entry["ready"]),
             "status": [
                 {"publicId": entry["publicId"], "ready": entry["ready"], "reason": entry["reason"],
+                 "disabled": bool(entry.get("disabled")),
                  "cooling": bool(entry.get("coolUntil") and entry["coolUntil"] > now),
                  "providerName": (entry["model"] or {}).get("providerName") or "",
                  "modelName": (entry["model"] or {}).get("name") or ""}

@@ -2,27 +2,25 @@
 (function () {
   "use strict";
 
-  const TOKEN = document.querySelector('meta[name="bridge-token"]').content;
+  let TOKEN = document.querySelector('meta[name="bridge-token"]').content;
   const $ = (sel, root) => (root || document).querySelector(sel);
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 
   const GROUPS_KEY = "agent-bridge-expanded-groups-v1";
-  const LOG_COLS_KEY = "agent-bridge-log-columns-v1";
-  // 请求日志列：相近指标合并展示，默认 8 列，仍可自定义勾选。
+  const LOG_COLS_KEY = "agent-bridge-log-columns-v3";
+  // 请求日志：9 个紧凑列，相近信息上下叠放，默认展示全部列且不横向溢出。
   const LOG_COLUMNS = [
-    { id: "app", label: "应用", icon: "◈", width: "110px" },
-    { id: "provider", label: "供应商", icon: "▤", width: "116px" },
-    { id: "model", label: "模型", icon: "⬡", width: "185px" },
-    { id: "reasoning", label: "思考", icon: "✦", width: "70px" },
-    { id: "tokens", label: "Token / 缓存", icon: "▦", width: "205px" },
-    { id: "cost", label: "成本", icon: "¥", width: "82px" },
-    { id: "latency", label: "延迟 / 速度", icon: "⏱", width: "165px" },
-    { id: "status", label: "状态码", icon: "●", width: "84px" },
-    { id: "time", label: "时间", icon: "◷", width: "146px" },
-    { id: "endpoint", label: "接口", icon: "⌁", width: "124px" },
-    { id: "error", label: "错误", icon: "!", width: "170px" },
+    { id: "app", label: "应用 / 供应商", icon: "◈", width: "11%" },
+    { id: "model", label: "模型 / 费用", icon: "⬡", width: "18%" },
+    { id: "tokens", label: "Token", icon: "▦", width: "10%" },
+    { id: "latency", label: "延迟", icon: "⏱", width: "12%" },
+    { id: "status", label: "状态", icon: "●", width: "6%" },
+    { id: "time", label: "时间", icon: "◷", width: "9%" },
+    { id: "reasoning", label: "思考强度", icon: "✦", width: "7%" },
+    { id: "endpoint", label: "接口", icon: "⌁", width: "8%" },
+    { id: "error", label: "错误", icon: "!", width: "12%" },
   ];
-  const LOG_DEFAULT_COLS = ["app", "provider", "model", "reasoning", "tokens", "cost", "latency", "status", "time"];
+  const LOG_DEFAULT_COLS = LOG_COLUMNS.map((c) => c.id);
   function readLogCols() {
     try {
       const raw = JSON.parse(localStorage.getItem(LOG_COLS_KEY) || "null");
@@ -227,7 +225,22 @@
     setTimeout(() => { box.style.opacity = "0"; box.style.transform = "translateY(6px)"; box.style.transition = "all .25s"; }, 2400);
     setTimeout(() => box.remove(), 2750);
   }
-  async function api(path, method, body) {
+  async function refreshAdminToken() {
+    const resp = await fetch("/", { cache: "no-store" });
+    if (!resp.ok) return false;
+    const html = await resp.text();
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const next = doc.querySelector('meta[name="bridge-token"]');
+    if (next && next.content && next.content !== "__ADMIN_TOKEN__" && next.content !== TOKEN) {
+      TOKEN = next.content;
+      const meta = document.querySelector('meta[name="bridge-token"]');
+      if (meta) meta.content = TOKEN;
+      return true;
+    }
+    return false;
+  }
+
+  async function apiOnce(path, method, body) {
     const opts = { method: method || "GET", headers: { "X-Bridge-Token": TOKEN } };
     if (body !== undefined) {
       opts.headers["Content-Type"] = "application/json";
@@ -236,9 +249,19 @@
     const resp = await fetch(path, opts);
     let payload = null;
     try { payload = await resp.json(); } catch (e) { payload = null; }
+    return { resp, payload };
+  }
+
+  async function api(path, method, body) {
+    let { resp, payload } = await apiOnce(path, method, body);
+    if (resp.status === 401 && payload && payload.error && payload.error.code === "admin_unauthorized") {
+      if (await refreshAdminToken()) {
+        ({ resp, payload } = await apiOnce(path, method, body));
+      }
+    }
     if (!resp.ok) {
       const message = (payload && payload.error && payload.error.message) || ("请求失败（HTTP " + resp.status + "）");
-      throw Object.assign(new Error(message), {status: resp.status});
+      throw Object.assign(new Error(message), {status: resp.status, code: payload && payload.error && payload.error.code});
     }
     return payload;
   }
@@ -271,6 +294,104 @@
     return previousSignature !== nextSignature || !!preferredId;
   }
 
+  // ---------- 滚动与焦点守护 ----------
+  function domPath(el, stopEl) {
+    const parts = [];
+    let cur = el;
+    while (cur && cur !== stopEl && cur.parentElement) {
+      const parent = cur.parentElement;
+      const tag = cur.tagName;
+      const sameTag = Array.from(parent.children).filter((c) => c.tagName === tag);
+      const idx = sameTag.indexOf(cur);
+      parts.unshift(tag + ":nth-of-type(" + (idx + 1) + ")");
+      cur = parent;
+    }
+    const scope = stopEl && stopEl.id ? "#" + stopEl.id : "";
+    return scope + (scope ? " > " : "") + parts.join(" > ");
+  }
+
+  function captureScrollState() {
+    const all = Array.from(document.querySelectorAll("*"));
+    const roots = [document.getElementById("viewRoot"), document.getElementById("drawer")].filter(Boolean);
+    const out = [];
+    for (const el of all) {
+      if (el.scrollTop || el.scrollLeft) {
+        const owner = roots.find((r) => el === r || r.contains(el)) || null;
+        out.push({ id: el.id || "", path: owner ? domPath(el, owner) : "", scopeId: owner ? owner.id : "", top: el.scrollTop, left: el.scrollLeft, el });
+      }
+    }
+    return out;
+  }
+
+  function restoreScrollState(snap) {
+    for (const item of snap) {
+      let target = null;
+      if (item.id) {
+        const byId = document.getElementById(item.id);
+        if (byId && byId.isConnected) target = byId;
+      } else if (item.el && item.el.isConnected) {
+        target = item.el;
+      }
+      if (!target && item.path) {
+        try { target = document.querySelector(item.path); } catch (e) { target = null; }
+      }
+      if (target && target.isConnected && (item.top || item.left)) {
+        if (target.scrollTop !== item.top || target.scrollLeft !== item.left) {
+          target.scrollTop = item.top;
+          target.scrollLeft = item.left;
+        }
+      }
+    }
+  }
+
+  function captureFocusState() {
+    const el = document.activeElement;
+    if (!el || el === document.body || el === document.documentElement) return null;
+    const sel = el.id ? "#" + (window.CSS && CSS.escape ? CSS.escape(el.id) : el.id) : null;
+    let selStart = null, selEnd = null;
+    try { if (typeof el.selectionStart === "number") { selStart = el.selectionStart; selEnd = el.selectionEnd; } } catch (e) {}
+    return { el, id: el.id || "", sel, selStart, selEnd };
+  }
+
+  function restoreFocusState(info) {
+    if (!info || (info.el && info.el.isConnected && document.activeElement === info.el)) return;
+    let target = info.id ? document.getElementById(info.id) : null;
+    if (!target && info.sel) { try { target = document.querySelector(info.sel); } catch (e) {} }
+    if (!target || target.disabled || target.hidden) return;
+    try {
+      target.focus({ preventScroll: true });
+      if (info.selStart != null && typeof target.setSelectionRange === "function") {
+        target.setSelectionRange(info.selStart, info.selEnd);
+      }
+    } catch (e) {}
+  }
+
+  function withScrollPreserved(fn) {
+    const snap = captureScrollState();
+    const focus = captureFocusState();
+    const out = fn();
+    restoreScrollState(snap);
+    restoreFocusState(focus);
+    return out;
+  }
+
+  // 对后台轮询做签名比对：数据没变就完全不碰 DOM，滚动条自然一动不动。
+  function stateSignature(data) {
+    if (!data) return "";
+    return JSON.stringify({
+      auto: !!data.autoConnecting,
+      req: data.gateway && data.gateway.requests,
+      prov: (data.providers || []).map((p) => [p.key, p.status, p.updatedAt, p.error, p.found, (p.models || []).length]),
+      models: (data.models || []).map((m) => [m.publicId, m.enabled, m.exposed, m.free, m.billing, m.remaining, m.callable]),
+      expo: data.exposure,
+      route: [data.routing && data.routing.freeModels, data.routing && data.routing.policy, data.routing && data.routing.active],
+      chain: [data.routeChain && data.routeChain.name, data.routeChain && data.routeChain.models, data.routeChain && data.routeChain.ready],
+      logTop: data.logs && data.logs.length ? [data.logs[0].time, data.logs[0].model, data.logs[0].status_code, data.logs.length] : null,
+    });
+  }
+
+  let lastRenderedSignature = "";
+
   async function refresh(silent, polling = false) {
     try {
       const data = await api("/api/state");
@@ -279,6 +400,7 @@
         const unchanged = new Set(data.providers.filter((p) => p.status === "connected" && previous.has(p.key) && p.updatedAt === previous.get(p.key).updatedAt).map((p) => p.key));
         for (const id of S.checks.keys()) if (!unchanged.has(id.split("/")[0])) S.checks.delete(id);
       }
+      const sig = stateSignature(data);
       S.data = data;
       S.lastUpdated = Date.now();
       if (!S.chainDraftDirty) S.chainDraft = ((data.routeChain && data.routeChain.models) || []).slice();
@@ -294,9 +416,14 @@
       if (S.view === "tasks" && !taskChanged) return;
       if (polling && S.view === "expose" && (S.exposureBusy || S.chainBusy || (S.exposeTab === "order" && S.chainDraftDirty))) return;
       if (S.view === "playground" && (S.pg.menuOpen || S.pg.modelsOpen)) return;
-      const scrollTop = $("#viewRoot")?.scrollTop || 0;
-      renderAll();
-      requestAnimationFrame(() => { const root = $("#viewRoot"); if (root) root.scrollTop = scrollTop; });
+      // Nothing visible changed while polling -> never touch the DOM (keeps scrollbars & focus 100% stable).
+      if (polling && sig === lastRenderedSignature) return;
+      lastRenderedSignature = sig;
+      withScrollPreserved(() => {
+        renderAll();
+        const dr = $("#drawer .dr-body");
+        if (dr) { /* renderDrawer already restores */ }
+      });
     } catch (e) {
       if (!silent) console.warn("refresh failed", e);
     }
@@ -390,7 +517,7 @@
   function modelRate(model) {
     if (!model) return null;
     const raw = model.providerMultiplier != null ? model.providerMultiplier : model.multiplier;
-    if (raw === null || raw === undefined || raw === "") return null;
+    if (raw === null || raw === undefined || raw === "" || typeof raw === "boolean") return null;
     const value = Number(raw);
     return Number.isFinite(value) ? value : null;
   }
@@ -543,6 +670,7 @@
   // ------------------------------------------------------------ 对外暴露 · 模型顺序
   function chainRow(ref, index, model, status) {
     const reason = status?.reason || (!model ? "未连接或已停用" : !taskHasQuota(model) ? "额度已用尽" : "");
+    const isFailed = !!status?.disabled;
     const name = model ? modelDisplayName(model) : status?.modelName || ref;
     const move = (offset, title, icon, disabled) =>
       '<button type="button" class="chain-icon" data-action="chain-move" data-index="' + index + '" data-dir="' + offset + '" title="' + title + '" aria-label="' + title + '"' + (disabled || S.chainBusy ? ' disabled' : '') + '>' + icon + '</button>';
@@ -553,6 +681,7 @@
       '<input type="number" class="chain-step' + (index === 0 ? ' is-first' : '') + '" data-action="chain-pos-input" data-index="' + index + '" value="' + (index + 1) + '" min="1" max="' + count + '" step="1" title="输入目标序号（1-' + count + '）后回车或失焦" aria-label="' + posLabel + '"' + (S.chainBusy ? ' disabled' : '') + '><span class="chain-copy" title="' + esc(ref) + '"><b>' + esc(name) + '</b>' +
       '<code>' + esc(ref) + '</code>' + (reason ? '<small>跳过 · ' + esc(reason) + '</small>' : '') + '</span>' +
       (model && !reason ? modelPrice(model) : '') + '<span class="chain-row-actions">' +
+      (isFailed ? '<button type="button" class="btn soft sm requeue-btn" data-action="chain-requeue" data-ref="' + esc(ref) + '" title="失败后不会自动重试；点击手动重新加入队列">重新加入队列</button>' : '') +
       (S.chainDraft.length > 2 ? move(-index, "置顶", '<svg viewBox="0 0 24 24"><path d="M5 4h14M12 20V8m-5 5 5-5 5 5"/></svg>', !index) : '') +
       move(-1, "上移", "↑", !index) + move(1, "下移", "↓", index === S.chainDraft.length - 1) +
       '<button type="button" class="chain-icon remove" data-action="chain-remove" data-index="' + index + '" title="移除" aria-label="移除"' + (S.chainBusy ? ' disabled' : '') + '>' + ICONS.close + '</button></span></li>';
@@ -601,7 +730,7 @@
     const disabled = S.chainBusy || !S.chainDraftDirty ? ' disabled' : '';
     return html + '<div class="chain-actions"><button class="btn primary" data-action="chain-save"' + disabled + '>' +
       (S.chainBusy ? '正在保存…' : '保存顺序') + '</button><button class="btn ghost" data-action="chain-reset"' + disabled + '>撤销更改</button></div></section></div>' +
-      '<div class="chain-tools"><button class="btn soft sm" data-action="cc-switch-import"' + (S.ccSwitchBusy ? ' disabled' : '') + '>' + (S.ccSwitchBusy ? '导入中…' : ICONS.bolt + '一键导入到 cc-switch') + '</button><button class="link-btn" data-action="refresh-routing">同步模型与倍率</button><button class="link-btn" data-action="reset-route-health">清除临时冷却</button></div>';
+      '<div class="chain-tools"><button class="btn soft sm" data-action="cc-switch-open-modal"' + (S.ccSwitchBusy ? ' disabled' : '') + '>' + (S.ccSwitchBusy ? '导入中…' : ICONS.bolt + '一键导入到 cc-switch') + '</button><button class="link-btn" data-action="refresh-routing">同步模型与倍率</button><button class="link-btn" data-action="reset-route-health">清除临时冷却</button></div>';
   }
 
   // ------------------------------------------------------------ 渲染：总览
@@ -965,6 +1094,31 @@
   }
 
   // ------------------------------------------------------------ 渲染：对外暴露
+  function ccSwitchCard() {
+    const busy = !!S.ccSwitchBusy;
+    return '<section class="cc-switch-import-card"><div class="cci-copy"><h3>一键导入到 CC Switch</h3>' +
+      '<p>在 CC Switch 里<b>新增一条「聚合网关」供应商</b>（不会覆盖你当前正在用的供应商，也不会自动切换过去）。' +
+      '重复点击只会更新这条「聚合网关」供应商的模型列表。</p></div>' +
+      '<div><button class="btn primary sm" data-action="cc-switch-open-modal"' + (busy ? ' disabled' : '') + '>' +
+      (busy ? '导入中…' : ICONS.bolt + '一键导入到 CC Switch') + '</button></div></section>';
+  }
+  function openCcSwitchModal() {
+    const exposedCount = (S.data.models || []).filter((m) => m.exposed && m.enabled && m.callable !== false).length;
+    openModal('<h3>导入到 CC Switch</h3>' +
+      '<p class="sub">会在 CC Switch 中<b>新增一条独立的「聚合网关」供应商</b>，不会覆盖你当前使用的供应商。</p>' +
+      '<div class="callout">' + ICONS.info + '<div>导入前会自动备份 CC Switch 数据库。导入后在 CC Switch 对应应用里找到「聚合网关」，点击「启用」即可切换。</div></div>' +
+      '<p style="margin:12px 0 4px;font-size:12.5px;font-weight:600">选择要导入的应用（可多选）：</p>' +
+      '<div class="cc-import-apps">' +
+      '<label class="cc-import-app-item"><input type="checkbox" name="ccApp" value="codex" checked><span><b>Codex</b><small>Responses 协议 · 含统一模型与免费路由</small></span></label>' +
+      '<label class="cc-import-app-item"><input type="checkbox" name="ccApp" value="claude" checked><span><b>Claude Code</b><small>Messages 协议 · Anthropic 地址</small></span></label>' +
+      '<label class="cc-import-app-item"><input type="checkbox" name="ccApp" value="opencode" checked><span><b>OpenCode</b><small>OpenAI 兼容 · 写入模型列表</small></span></label>' +
+      '<label class="cc-import-app-item"><input type="checkbox" name="ccApp" value="dsh"><span><b>DeepSeek Harness</b><small>Responses 协议 · 写入模型列表</small></span></label>' +
+      '</div>' +
+      '<p class="sub">将导入：统一模型 <code>' + esc((S.data.routeChain && S.data.routeChain.name) || 'omniroute') + '</code>、免费路由 <code>free</code>' +
+      (exposedCount ? '，以及 <b>' + exposedCount + ' 个当前「对外可见」的模型</b>。' : '。<br><b style="color:var(--amber)">注意：你还没有勾选任何「对外可见」的模型，建议先勾选模型再导入。</b>') + '</p>' +
+      '<div class="modal-actions"><button class="btn ghost" data-action="close-modal">取消</button>' +
+      '<button class="btn primary" data-action="cc-switch-confirm-import"' + (exposedCount ? '' : ' disabled') + '>确认新增到 CC Switch</button></div>');
+  }
   function renderExpose() {
     const tabs = [["visibility", "模型可见性"], ["order", "模型顺序"]];
     const buttons = tabs.map(([tab, label]) => {
@@ -973,7 +1127,7 @@
         label + (tab === 'order' && S.chainDraftDirty && !active ? '<small>未保存</small>' : '') + '</button>';
     });
     $("#viewRoot").innerHTML = '<div class="tabs expose-tabs" role="group" aria-label="对外暴露设置">' + buttons.join("") + '</div>' +
-      (S.exposeTab === "order" ? chainEditor() : visibilityEditor());
+      (S.exposeTab === "order" ? chainEditor() : visibilityEditor()) + ccSwitchCard();
     for (const key of ["options", "list"]) {
       const panel = $(".chain-" + key);
       if (!panel) continue;
@@ -1268,66 +1422,87 @@
   }
 
   // ------------------------------------------------------------ 渲染：日志
-  function fmtTokens(n) {
-    if (n == null || n === "" || !Number(n)) return "—";
-    return fmtNum(n);
+  function fmtCompactNum(n) {
+    const v = Number(n);
+    if (!Number.isFinite(v) || v <= 0) return "0";
+    if (v >= 1000000) return (v / 1000000).toFixed(v >= 10000000 ? 0 : 2).replace(/\.?0+$/, "") + "M";
+    if (v >= 1000) return (v / 1000).toFixed(v >= 100000 ? 1 : 1).replace(/\.0$/, "") + "K";
+    return String(Math.round(v));
   }
   function fmtSeconds(n) {
     if (n == null || n === "" || !Number.isFinite(Number(n))) return "—";
     const v = Number(n);
     return v >= 60 ? Math.floor(v / 60) + "m " + (v % 60).toFixed(1).padStart(4, "0") + "s" : v.toFixed(2) + "s";
   }
-  function fmtCostText(text) {
-    if (!text) return "—";
-    const s = String(text);
-    if (s === "免费") return '<span class="free-badge">免费</span>';
-    if (/^\$/.test(s)) return '<span class="log-cost">' + esc(s) + "</span>";
-    return '<span class="mono-sm">' + esc(s) + "</span>";
-  }
-  function logTag(label, value, cls = "") {
-    return '<span class="log-tag ' + cls + '"><i>' + label + '</i><b>' + esc(value) + '</b></span>';
-  }
   function logCell(col, log) {
-    const input = Number(log.prompt_tokens || 0);
-    const output = Number(log.completion_tokens || 0);
-    const hit = Number(log.cached_tokens || 0);
-    const inputNew = Math.max(0, input - hit);
-    const cacheRate = input ? Math.round(hit / input * 100) : 0;
+    const input = Number(log.prompt_tokens || 0) || 0;
+    const output = Number(log.completion_tokens || 0) || 0;
+    const hit = Number(log.cached_tokens || 0) || 0;
+    const cacheWrite = Number(log.cache_write_tokens || 0) || 0;
+    const reasoningTokens = Number(log.reasoning_tokens || 0) || 0;
+    const totalInput = input > 0 ? input : hit + cacheWrite;
     switch (col.id) {
-      case "app": return '<span class="log-app" title="' + esc(log.app || "") + '">' + esc(log.app || "API 客户端") + "</span>";
-      case "provider": return '<span class="log-provider" title="' + esc(log.provider_name || log.provider || "") + '">' + esc(log.provider_name || log.provider || "—") + "</span>";
+      case "app": {
+        const app = log.app || "API 客户端";
+        const prov = log.provider_name || log.provider || "—";
+        return '<div class="log-app-stack"><span class="log-app" title="' + esc(app) + '">' + esc(app) + '</span><span class="log-provider" title="' + esc(prov) + '">' + esc(prov) + "</span></div>";
+      }
       case "model": {
         const display = log.model_name || log.model || "—";
         const full = log.routed_model || log.model || "";
-        return '<div class="log-model" title="' + esc(full) + '"><b>' + esc(display) + "</b>" + (full && full !== display ? "<code>" + esc(full) + "</code>" : "") + "</div>";
+        const raw = String(log.billing || "");
+        let costHtml = '<span class="log-cost-val dim">—</span>';
+        if (raw === "免费" || /^不计费/.test(raw)) costHtml = '<span class="log-cost-val free">免费</span>';
+        else if (raw && raw !== "—") costHtml = '<span class="log-cost-val" title="' + esc(raw) + '">' + esc(raw.length > 12 ? raw.slice(0, 12) : raw) + "</span>";
+        return '<div class="log-model-stack"><div class="log-model" title="' + esc(full) + '"><b>' + esc(display) + "</b>" + (full && full !== display ? "<code>" + esc(full) + "</code>" : "") + '</div><div class="log-model-cost">' + costHtml + "</div></div>";
       }
       case "reasoning": return log.reasoning_effort && log.reasoning_effort !== "—"
-        ? '<span class="log-effort">' + esc(log.reasoning_effort) + "</span>" : "—";
+        ? '<span class="log-effort">' + esc(log.reasoning_effort) + "</span>" : '<span class="log-dim">—</span>';
       case "tokens": {
-        const top = '<span class="log-tokens-top">' + logTag("↓", fmtNum(inputNew), "in") + logTag("↑", fmtNum(output), "out") + '</span>';
-        const sub = '<span class="log-tokens-sub">' + (hit ? '<i class="log-cache">缓存 ' + fmtNum(hit) + " · " + cacheRate + "%</i>" : '') +
-          (log.cache_write_tokens ? '<i class="log-cache">写入 ' + fmtNum(log.cache_write_tokens) + '</i>' : '') +
-          (log.reasoning_tokens ? '<i class="log-reason">思考 ' + fmtNum(log.reasoning_tokens) + '</i>' : '') +
-          (log.requested_tokens ? '<i class="log-cache">请求 ' + fmtNum(log.requested_tokens) + '</i>' : '') + '</span>';
-        return '<div class="log-tokens">' + top + (sub.innerHTML ? sub : "") + "</div>";
+        const row1 = '<div class="log-tok-row"><span class="tok-in"><i>↓</i> <b>' + fmtCompactNum(totalInput) + '</b></span><span class="tok-out"><i>↑</i> <b>' + fmtCompactNum(output) + '</b></span></div>';
+        const extras = [];
+        if (hit) extras.push('<span class="tok-cache">缓存 ' + fmtCompactNum(hit) + '</span>');
+        if (cacheWrite) extras.push('写 ' + fmtCompactNum(cacheWrite));
+        if (reasoningTokens) extras.push('思考 ' + fmtCompactNum(reasoningTokens));
+        const row2 = extras.length ? '<div class="log-tok-cache" title="缓存命中与额外 tokens">' + extras.join('<span class="tok-sep">·</span>') + '</div>' : '';
+        return '<div class="log-tok">' + row1 + row2 + '</div>';
       }
-      case "cost": return fmtCostText(log.billing);
+      case "cost": {
+        const raw = String(log.billing || "");
+        if (!raw || raw === "—") return '<span class="log-cost-val dim">—</span>';
+        if (raw === "免费" || /^不计费/.test(raw)) return '<span class="log-cost-val free">免费</span>';
+        return '<div class="log-cost-stack" title="' + esc(raw) + '"><span class="log-cost-val">' + esc(raw.length > 10 ? raw.slice(0, 10) : raw) + '</span></div>';
+      }
       case "latency": {
         const first = log.first_latency != null ? fmtSeconds(log.first_latency) : "—";
         const total = fmtSeconds(log.duration);
-        const tps = log.tps ? esc(log.tps) + " tok/s" : "—";
-        const cls = log.first_latency != null && log.first_latency >= 10 ? "warn" : "";
-        return '<div class="log-latency-inline"><span class="log-tag ' + cls + '"><i>首字</i><b>' + esc(first) + '</b></span>' +
-          '<span class="mono-sm">·</span><span class="mono-sm">总 ' + esc(total) + '</span>' +
-          '<span class="mono-sm">· ' + tps + '</span></div>';
+        const hasTps = Number(log.tps) > 0;
+        const tps = hasTps ? esc(Number(log.tps).toFixed(1)) + ' <small>tok/s</small>' : '—';
+        const barCls = (log.status !== "ok" || Number(log.first_latency) >= 10) ? "warn" : "ok";
+        return '<div class="log-lat"><i class="log-lat-bar ' + barCls + '"></i><div class="log-lat-lines">' +
+          '<div class="lat-line"><span>首字</span><b>' + esc(first) + '</b></div>' +
+          '<div class="lat-line"><span>总耗时</span><b>' + esc(total) + '</b></div>' +
+          '<div class="lat-line"><span>输出</span><b class="tps">' + tps + '</b></div>' +
+          '</div></div>';
       }
       case "status": {
         const code = log.status_code || (log.status === "ok" ? 200 : "—");
         const cls = log.status === "ok" ? "ok" : "err";
         return '<span class="log-status ' + cls + '">' + esc(code) + "</span>";
       }
-      case "time": return '<span class="mono-sm">' + esc(log.time || "") + "</span>";
-      case "endpoint": return '<span class="mono-sm">' + esc(log.endpoint || "") + (log.stream ? " · 流式" : "") + "</span>";
+      case "time": {
+        const text = String(log.time || "");
+        const parts = text.split(" ");
+        return '<div class="log-time-stack"><b>' + esc(parts[1] || text || "—") + '</b><span>' + esc(parts[0] || "") + '</span></div>';
+      }
+      case "provider": return '<span class="log-provider" title="' + esc(log.provider_name || log.provider || "") + '">' + esc(log.provider_name || log.provider || "—") + "</span>";
+      case "cost": {
+        const raw = String(log.billing || "");
+        if (!raw || raw === "—") return '<span class="log-cost-val dim">—</span>';
+        if (raw === "免费" || /^不计费/.test(raw)) return '<span class="log-cost-val free">免费</span>';
+        return '<span class="log-cost-val" title="' + esc(raw) + '">' + esc(raw.length > 12 ? raw.slice(0, 12) : raw) + "</span>";
+      }
+      case "endpoint": return '<div class="log-ep-stack"><b>' + esc(String(log.endpoint || "").replace(/^\/v1\//, "")) + '</b><span>' + (log.stream ? "流式" : "非流式") + "</span></div>";
       case "error": return '<div class="log-err" title="' + esc(log.error || "") + '">' + esc(log.error || "") + "</div>";
       default: return "—";
     }
@@ -1346,8 +1521,8 @@
         LOG_COLUMNS.map((c) => '<label class="log-col-item"><input type="checkbox" data-action="log-col-toggle" data-col="' + c.id + '"' + (S.logCols.includes(c.id) ? " checked" : "") + '><span>' + c.label + "</span></label>").join("") +
         "</div></div>";
     }
-    html += '<div class="panel logs-panel"><div class="logs-scroll"><table class="data logs-table"><thead><tr>' +
-      cols.map((c) => '<th style="min-width:' + c.width + '"><span class="log-th"><i>' + c.icon + '</i>' + c.label + '</span></th>').join("") + "</tr></thead><tbody>";
+    html += '<div class="panel logs-panel"><div class="logs-scroll"><table class="data logs-table compact-stack-table" style="table-layout:fixed;min-width:0;width:100%"><thead><tr>' +
+      cols.map((c) => '<th style="width:' + c.width + '"><span class="log-th"><i>' + c.icon + '</i>' + c.label + '</span></th>').join("") + "</tr></thead><tbody>";
     if (!logs.length) {
       html += '<tr><td colspan="' + Math.max(1, cols.length) + '"><div class="empty">' + ICONS.bolt + "<b>还没有请求记录</b>在测试台发一条消息，或让其他应用调用本地网关后这里会出现日志。</div></td></tr>";
     }
@@ -1675,6 +1850,9 @@
     if (empty) empty.hidden = rows.some((row) => !row.hidden);
   }
   function renderDrawer(force) {
+    return withScrollPreserved(() => _renderDrawerImpl(force));
+  }
+  function _renderDrawerImpl(force) {
     if (!S.drawerKey) return;
     if (S.drawerTab === "manual" && S.drawerDirty && !force) return;
     const p = providerByKey(S.drawerKey);
@@ -1689,7 +1867,7 @@
       const scan = p.meta && p.meta.scan || {};
       const cloud = p.productType === "cloud";
       html += '<div class="dr-body"><div class="dr-section"><h4>产品与接入能力</h4><div class="info-card"><div class="info-row"><span>当前能力</span><b>' + (cloud ? "云端产品目录" : "只读安装识别") + '</b></div><div class="info-row"><span>本机状态</span><b>' + (cloud ? "云端运行，无需扫描本机" : isInstalled(p) ? "已发现安装或配置痕迹" : "未发现安装或尚未扫描") + '</b></div><div class="info-row"><span>程序位置</span><b>' + esc(scan.appPath || p.meta && (p.meta.appPath || p.meta.configDir) || "—") + '</b></div></div></div><div class="callout">' + ICONS.info + '<div>' + esc(p.meta && p.meta.note || "此产品当前仅提供目录与安装识别，尚未适配模型转发；不会读取其订阅令牌。") + '</div></div><div class="form-actions">' + websiteLink(p) + '</div></div>';
-      $("#drawer").innerHTML = html;
+      withScrollPreserved(() => { $("#drawer").innerHTML = html; });
       return;
     }
     html += '<div class="dr-tabs">' +
@@ -1797,7 +1975,7 @@
       filterDrawerModels();
       if (draft) $("#d-manualModels").value = draft;
     }
-    if (scroll) $("#drawer .dr-body").scrollTop = scroll;
+    if (scroll && tab === "manual") $("#drawer .dr-body").scrollTop = scroll;
   }
 
   // ------------------------------------------------------------ 弹窗：自定义服务
@@ -2063,6 +2241,21 @@
         S.chainBusy = false;
         if (S.view === "expose") renderExpose();
       }
+    } else if (action === "chain-requeue") {
+      const ref = el.dataset.ref;
+      if (!ref || S.chainBusy) return;
+      S.chainBusy = true;
+      try {
+        const r = await api("/api/routing/health/requeue", "POST", { publicId: ref });
+        if (r.chain) S.data.routeChain = r.chain;
+        toast(r.message || ("已将 " + ref + " 重新加入队列"), "ok");
+        await refresh(true);
+      } catch (e) {
+        toast(e.message || "重新加入队列失败", "err");
+      } finally {
+        S.chainBusy = false;
+        if (S.view === "expose") renderExpose();
+      }
     } else if (action === "chain-reset") {
       editChain((S.data.routeChain?.models || []).slice());
     } else if (action === "unified-name-save") {
@@ -2078,21 +2271,24 @@
         S.data.routeChain = result.unified;
         S.chainDraft = result.unified.models.slice();
         toast("统一模型名称已保存为 " + result.unified.name + "，下次请求生效");
-        // 改名后自动同步 cc-switch 模型目录
-        try { await api("/api/cc-switch/import", "POST", { includeExposed: true }); } catch (e) { /* 导入失败不阻塞改名。 */ }
       } catch (e) {
         toast(e.message || "名称保存失败", "err");
       } finally {
         S.nameBusy = false;
         if (S.view === "expose") renderExpose();
       }
-    } else if (action === "cc-switch-import") {
+    } else if (action === "cc-switch-open-modal") {
+      openCcSwitchModal();
+    } else if (action === "cc-switch-import" || action === "cc-switch-confirm-import") {
       if (S.ccSwitchBusy) return;
+      const apps = Array.from(document.querySelectorAll('input[name="ccApp"]:checked')).map((el) => el.value);
+      if (!apps.length) { toast("请至少勾选一个要导入的应用", "err"); return; }
       S.ccSwitchBusy = true;
+      if (action === "cc-switch-confirm-import") closeModal();
       renderExpose();
       try {
-        const r = await api("/api/cc-switch/import", "POST", { includeExposed: true });
-        toast("已导入 cc-switch：" + r.models + " 个模型（" + (r.db || "目录已更新") + "）");
+        const r = await api("/api/cc-switch/import", "POST", { apps, includeExposed: true });
+        toast("已在 CC Switch 新增「聚合网关」供应商（" + r.models + " 个模型，当前供应商未改动）");
       } catch (e) {
         toast(e.message || "导入失败", "err");
       } finally {
@@ -2566,6 +2762,19 @@
     if (S.drawerKey) renderDrawer(false);
   }
 
+  // 统一包装所有页面级渲染函数：无论从哪里调用（轮询、按钮、输入、筛选），都保留所有滚动容器的位置与焦点。
+  renderOverview = (function (orig) { return function (...args) { return withScrollPreserved(() => orig.apply(this, args)); }; })(renderOverview);
+  renderModels = (function (orig) { return function (...args) { return withScrollPreserved(() => orig.apply(this, args)); }; })(renderModels);
+  renderExpose = (function (orig) { return function (...args) { return withScrollPreserved(() => orig.apply(this, args)); }; })(renderExpose);
+  renderFreeModels = (function (orig) { return function (...args) { return withScrollPreserved(() => orig.apply(this, args)); }; })(renderFreeModels);
+  renderPlayground = (function (orig) { return function (...args) { return withScrollPreserved(() => orig.apply(this, args)); }; })(renderPlayground);
+  renderGuide = (function (orig) { return function (...args) { return withScrollPreserved(() => orig.apply(this, args)); }; })(renderGuide);
+  renderLogs = (function (orig) { return function (...args) { return withScrollPreserved(() => orig.apply(this, args)); }; })(renderLogs);
+  renderCheckin = (function (orig) { return function (...args) { return withScrollPreserved(() => orig.apply(this, args)); }; })(renderCheckin);
+  renderTaskHub = (function (orig) { return function (...args) { return withScrollPreserved(() => orig.apply(this, args)); }; })(renderTaskHub);
+  renderView = (function (orig) { return function (...args) { return withScrollPreserved(() => orig.apply(this, args)); }; })(renderView);
+  renderAll = (function (orig) { return function (...args) { return withScrollPreserved(() => orig.apply(this, args)); }; })(renderAll);
+
   // ------------------------------------------------------------ 绑定
   function commitChainPosition(input) {
     const index = Number(input.dataset.index);
@@ -2741,14 +2950,43 @@
     bindChainDrag();
     $("#scrim").addEventListener("click", closeDrawer);
     $("#modalWrap").addEventListener("click", (ev) => { if (ev.target.id === "modalWrap") closeModal(); });
+    // 不再拦截滚轮：内部滚动框滚到底后让浏览器自然把滚动传给外层页面（消除双层滚动卡顿）。
+    // 滚轮接力：内部滚动框触底/触顶后继续滚轮，直接把滚动量交给外层 #viewRoot（并阻止外层已到头时的回弹链）。
     document.addEventListener("wheel", (ev) => {
-      const panel = ev.target.closest && ev.target.closest(".model-selection-panel");
-      if (!panel) return;
-      if (panel.scrollHeight <= panel.clientHeight + 1) return;
-      // Do not let a scroll inside the chooser move the document or trigger a rerender.
-      if (ev.deltaY > 0 && panel.scrollTop + panel.clientHeight >= panel.scrollHeight - 1) ev.preventDefault();
-      else if (ev.deltaY < 0 && panel.scrollTop <= 0) ev.preventDefault();
-    }, {passive: false});
+      if (!ev.deltaY || ev.ctrlKey || ev.metaKey || !ev.cancelable) return;
+      if (ev.target.closest && (ev.target.closest(".modal-wrap.show") || ev.target.closest("#drawer.show"))) return;
+      const root = $("#viewRoot");
+      if (!root || !root.contains(ev.target)) return;
+      const canMore = (el) => {
+        if (!(el instanceof HTMLElement)) return false;
+        const oy = window.getComputedStyle(el).overflowY;
+        if (oy !== "auto" && oy !== "scroll") return false;
+        if (el.scrollHeight <= el.clientHeight + 1) return false;
+        return ev.deltaY > 0 ? el.scrollTop + el.clientHeight < el.scrollHeight - 1 : el.scrollTop > 0;
+      };
+      let node = ev.target, inner = null;
+      while (node && node !== root && node !== document.body) {
+        if (canMore(node)) { inner = node; break; }
+        node = node.parentElement;
+      }
+      // 鼠标在一个“内部滚动框”上，且该内部框此刻已滚不动（到底或到顶）：
+      // 直接把滚轮增量转给 #viewRoot，避免浏览器对嵌套容器滚轮接力判定不一致。
+      const inInnerScroller = node !== root && ev.target !== root && (() => {
+        let n = ev.target;
+        while (n && n !== root && n !== document.body) {
+          if (n instanceof HTMLElement) {
+            const oy = window.getComputedStyle(n).overflowY;
+            if ((oy === "auto" || oy === "scroll") && n.scrollHeight > n.clientHeight + 1) return true;
+          }
+          n = n.parentElement;
+        }
+        return false;
+      })();
+      if (inInnerScroller && !inner) {
+        ev.preventDefault();
+        root.scrollTop += ev.deltaY;
+      }
+    }, { passive: false });
     $("#viewRoot").addEventListener("scroll", () => { if (S.view) S.viewScroll[currentPage()] = $("#viewRoot").scrollTop; }, {passive: true});
     document.addEventListener("keydown", (ev) => {
       if (ev.target && ev.target.dataset && ev.target.dataset.action === "chain-pos-input") {

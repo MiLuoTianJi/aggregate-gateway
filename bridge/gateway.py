@@ -124,7 +124,17 @@ def convert_responses_input(items, instructions=None):
             if not item.get("call_id"):
                 raise GatewayError("Tool output requires call_id.")
             messages.append({"role": "tool", "tool_call_id": item["call_id"], "content": _as_text(item.get("output", ""))})
-        elif kind == "reasoning":
+        elif kind in ("reasoning", "agent_message", "message_search", "web_search_call",
+                      "file_search_call", "computer_call", "computer_call_output", "local_shell_call",
+                      "local_shell_call_output", "mcp_call", "mcp_list_tools", "mcp_approval_request",
+                      "mcp_approval_response"):
+            # Codex / Responses history carries non-chat context items (agent messages, tool
+            # traces, reasoning). Skip them instead of rejecting the whole request; an
+            # agent_message may hold required context, so fold its text into history when present.
+            if kind == "agent_message":
+                text = item.get("text")
+                if isinstance(text, str) and text.strip():
+                    messages.append({"role": "assistant", "content": text})
             continue
         else:
             raise GatewayError("Unsupported input item type: %s" % kind)
@@ -413,6 +423,8 @@ class Router:
         if not isinstance(body, dict):
             raise GatewayError("请求体必须是 JSON 对象。")
         messages = body.get("messages")
+        if (not isinstance(messages, list) or not messages) and "input" in body:
+            messages = convert_responses_request(body, model_id or body.get("model") or "omniroute")[0]["messages"]
         if not isinstance(messages, list) or not messages:
             raise GatewayError("messages 不能为空。")
         payload = {}

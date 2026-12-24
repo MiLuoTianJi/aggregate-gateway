@@ -226,12 +226,12 @@ class AgentGroupTest(unittest.TestCase):
         # 拖动第 3 项手柄到第 1 项上方
         handle = page.locator('.chain-drag-handle').nth(2)
         first_row = page.locator('.chain-row').first
-        box = first_row.bounding_box()
         handle.scroll_into_view_if_needed()
         hbox = handle.bounding_box()
+        box = first_row.bounding_box()
         page.mouse.move(hbox['x'] + hbox['width'] / 2, hbox['y'] + hbox['height'] / 2)
         page.mouse.down()
-        page.mouse.move(hbox['x'] + hbox['width'] / 2, box['y'] + 5, steps=8)
+        page.mouse.move(hbox['x'] + hbox['width'] / 2, max(4, box['y'] + 5), steps=8)
         page.mouse.up()
         self.assertEqual(page.locator('.chain-copy code').all_text_contents(),
                          ['beta/m2', 'beta/m0', 'beta/m1'])

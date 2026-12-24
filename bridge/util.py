@@ -59,6 +59,7 @@ def mask_text(text, limit=600):
     text = re.sub(r"eyJ[A-Za-z0-9_\-.]{16,}", "[凭据已隐藏]", text)
     text = re.sub(r"(?i)bearer\s+[A-Za-z0-9_\-.]{10,}", "Bearer [凭据已隐藏]", text)
     text = re.sub(r"\b(sk|gx|oc|ak)-[A-Za-z0-9_\-]{12,}", "[凭据已隐藏]", text)
+    text = re.sub(r"\b(st|rt)_[A-Za-z0-9_\-]{12,}", "[凭据已隐藏]", text)
     text = re.sub(r"\s+", " ", text).strip()
     return text[:limit]
 

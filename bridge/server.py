@@ -413,6 +413,19 @@ class BridgeServer:
                     server_self.manager.reset_route_health()
                     self._json(200, {"chain": server_self.manager.unified_route_state()})
                     return
+                if path == "/api/routing/health/requeue":
+                    ref = str(body.get("publicId") or "").strip()
+                    if not ref:
+                        self._error(400, "请指定要重新加入队列的模型。", "bad_requeue_ref")
+                        return
+                    restored = server_self.manager.requeue_route_health(ref)
+                    self._json(200, {
+                        "ok": bool(restored),
+                        "publicId": ref,
+                        "message": ("已将 %s 重新加入调用队列。" % ref) if restored else ("%s 当前未处于停用状态。" % ref),
+                        "chain": server_self.manager.unified_route_state(),
+                    })
+                    return
                 if path == "/api/agents/register":
                     try:
                         name = str(body.get("name") or "").strip()
@@ -461,7 +474,13 @@ class BridgeServer:
                     return
                 if path == "/api/cc-switch/import":
                     try:
-                        self._json(200, cc_switch.import_to_cc_switch(server_self.manager, include_exposed=body.get("includeExposed", True)))
+                        apps = body.get("apps") if isinstance(body.get("apps"), list) else ["codex"]
+                        slugs = body.get("slugs") if isinstance(body.get("slugs"), list) else None
+                        self._json(200, cc_switch.import_provider_to_cc_switch(
+                            server_self.manager, apps=apps, include_exposed=True,
+                            server=server_self, slugs=slugs))
+                    except ProviderError as exc:
+                        self._error(exc.status or 400, exc.message, exc.code)
                     except Exception as exc:
                         self._error(400, mask_text(exc, 300), "cc_switch_import_failed")
                     return
@@ -661,7 +680,7 @@ class BridgeServer:
                     duration = round(time.time() - started, 2)
                     first_latency = round(first_output_at - started, 2) if first_output_at is not None else None
                     completion_tokens = tokens.get("completion_tokens", 0) or 0
-                    gen_seconds = max(0.01, (time.time() - first_output_at)) if first_output_at is not None else duration
+                    gen_seconds = max(0.01, (time.time() - first_output_at)) if first_output_at is not None else max(0.01, duration)
                     tps = round(completion_tokens / gen_seconds, 1) if completion_tokens else 0
                     entry = {
                         "time": time.strftime("%Y-%m-%d %H:%M:%S"), "endpoint": "/v1/" + endpoint,

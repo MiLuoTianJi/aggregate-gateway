@@ -103,6 +103,9 @@ _LOGIN_PLANS = {
              "steps": ["扫码打开 Moonshot 开放平台，创建 API Key。", "把 Key 粘贴到「手动配置」；或设置 MOONSHOT_API_KEY 后点「检测并连接」。"]},
     "zhipu": {"kind": "apikey", "qr_url": "https://open.bigmodel.cn/usercenter/apikeys", "env": "ZHIPUAI_API_KEY",
               "steps": ["扫码打开智谱开放平台，创建 API Key。", "把 Key 粘贴到「手动配置」；或设置 ZHIPUAI_API_KEY 后点「检测并连接」。"]},
+    "opencode": {"kind": "apikey", "qr_url": "https://opencode.ai/", "env": "OPENCODE_API_KEY",
+                 "steps": ["在终端运行 opencode auth login 登录 OpenCode 官方账号（凭据会保存在本机 OpenCode 数据库中）。",
+                           "也可设置环境变量 OPENCODE_API_KEY 后点「检测并连接」。"]},
     "ollama": {"kind": "none", "steps": ["本机模型服务无需登录，确保 Ollama 已启动即可。"]},
     "lmstudio": {"kind": "none", "steps": ["本机模型服务无需登录，确保 LM Studio Local Server 已启动。"]},
 }
