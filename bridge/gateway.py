@@ -169,7 +169,9 @@ def convert_responses_tools(tools, namespace=None):
                         "parameters": {"type": "object", "properties": {"input": {"type": "string"}},
                                        "required": ["input"], "additionalProperties": False}}
         else:
-            raise GatewayError("Unsupported built-in tool '%s'. Disable Codex web search and use function/custom tools." % kind)
+            # Codex 桌面版等客户端会默认附带 web_search / image_generation 等服务端内置工具，
+            # 即使配置了关闭也可能继续发送。桥接端无法执行这些工具，直接忽略而不是让整个请求失败。
+            continue
         if namespace:
             function["description"] = "[Tool namespace: %s]\n" % namespace + function.get("description", "")
             function["name"] = _wire_name(function["name"], namespace)
@@ -193,8 +195,12 @@ def convert_responses_request(request, model, history_items=None):
     choice = request.get("tool_choice")
     if isinstance(choice, dict):
         if choice.get("type") not in ("function", "custom") or not choice.get("name"):
-            raise GatewayError("Only named function/custom tool choices are supported.")
-        choice = {"type": "function", "function": {"name": _wire_name(choice["name"], choice.get("namespace"))}}
+            # 指向已被忽略的内置工具的 tool_choice 退回 auto。
+            choice = "auto"
+        else:
+            choice = {"type": "function", "function": {"name": _wire_name(choice["name"], choice.get("namespace"))}}
+    if choice == "required" and not tools:
+        choice = "auto"
     if choice is not None:
         body["tool_choice"] = choice
     text_format = request.get("text", {}).get("format", {}) if isinstance(request.get("text"), dict) else {}
@@ -455,7 +461,7 @@ class Router:
         policy = self.manager.settings.get("routing") or {}
         unified = self.manager.unified_model_name()
         if requested in (unified, "omniroute", "agent-gateway", "agent-getway", "aggregate-gateway"):
-            return self._chain_stream(request, requested, policy)
+            return self._chain_stream(request, unified, policy)
         attempts = int(policy.get("maxAttempts") or 5)
         require_tools = bool(request.get("tools"))
         route_request = "" if requested in ("auto", "free") else requested
@@ -544,7 +550,8 @@ class Router:
                         if not isinstance(chunk, dict):
                             continue
                         emitted = True
-                        chunk["model"] = requested or unified
+                        chunk["_routed_model"] = ref
+                        chunk["model"] = unified
                         if not chunk.get("id"):
                             chunk["id"] = _identifier("chatcmpl-")
                         if not chunk.get("object"):
@@ -573,7 +580,7 @@ class Router:
             raise GatewayError("统一路由的所有候选都失败了。%s" % ("最后错误：" + str(state["last"])[:200] if state["last"] else ""),
                                code="route_chain_failed", status=503)
         provider, model_id = self.resolve(first_ref)
-        return provider, model_id, requested or unified, stream()
+        return provider, model_id, unified, stream()
 
     @staticmethod
     def _fallback_allowed(exc, explicit):
@@ -611,6 +618,8 @@ class Router:
                     if not isinstance(chunk, dict):
                         continue
                     emitted = True
+                    if 0 <= index < len(candidates):
+                        chunk["_routed_model"] = candidates[index][0].get("publicId") or public_model
                     chunk["model"] = public_model
                     if not chunk.get("id"):
                         chunk["id"] = _identifier("chatcmpl-")
@@ -702,6 +711,8 @@ class Router:
                 raise GatewayError("input must be a string or an array.")
             items = history + items
         chat_body, custom_names = convert_responses_request(request, requested or "placeholder", items)
+        if isinstance(request.get("reasoning"), dict) and request["reasoning"].get("effort"):
+            chat_body["reasoning_effort"] = request["reasoning"]["effort"]
         provider, model_id, public_model, upstream = self.chat_stream(chat_body)
         identities = _tool_identities(request.get("tools"))
         response_id = _identifier("resp_")
@@ -716,7 +727,7 @@ class Router:
             "tool_choice": request.get("tool_choice", "auto"), "tools": request.get("tools", []),
             "top_p": request.get("top_p", 1.0), "truncation": "disabled", "usage": None, "metadata": request.get("metadata", {}),
         }
-        holder = {"response": None}
+        holder = {"response": None, "routed_model": ""}
 
         def events():
             sequence = 0
@@ -736,6 +747,8 @@ class Router:
                 for chunk in upstream:
                     if chunk.get("usage"):
                         chat_usage = chunk["usage"]
+                    if chunk.get("_routed_model"):
+                        holder["routed_model"] = chunk["_routed_model"]
                     choices = chunk.get("choices") or []
                     if not choices:
                         continue

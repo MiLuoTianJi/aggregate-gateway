@@ -249,6 +249,29 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(call["name"], "get_weather")
         self.assertEqual(json.loads(call["arguments"]), {"city": "北京"})
 
+    def test_responses_builtin_tools_are_ignored(self):
+        tools = [
+            {"type": "web_search"},
+            {"type": "web_search_preview"},
+            {"type": "image_generation"},
+            {"type": "function", "name": "get_weather", "description": "天气",
+             "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}},
+        ]
+        status, raw = self.gateway("/v1/responses", {
+            "model": "mock/alpha", "input": [{"role": "user", "content": "查一下北京天气"}],
+            "tools": tools, "tool_choice": {"type": "web_search"}})
+        self.assertEqual(status, 200)
+        data = json.loads(raw)
+        self.assertEqual(data["status"], "completed")
+        call = next(item for item in data["output"] if item["type"] == "function_call")
+        self.assertEqual(call["name"], "get_weather")
+
+        # 仅带内置工具 + required 时也不应报错
+        status, raw = self.gateway("/v1/responses", {
+            "model": "mock/alpha", "input": "你好", "tools": [{"type": "web_search"}],
+            "tool_choice": "required"})
+        self.assertEqual(status, 200)
+
     def test_anthropic_non_stream_and_stream(self):
         body = {"model": "mock/alpha", "max_tokens": 64, "messages": [{"role": "user", "content": "你好"}]}
         status, raw = self.gateway("/v1/messages", body)

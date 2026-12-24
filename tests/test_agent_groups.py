@@ -144,7 +144,7 @@ class AgentGroupTest(unittest.TestCase):
         page.select_option('#modelFilter', 'passed')
         expect(page.locator('.check-button.passed')).to_have_count(2)
         page.select_option('#modelFilter', 'untested')
-        expect(page.locator('.model-card')).to_have_count(120)
+        expect(page.locator('.model-grid-card')).to_have_count(120)
 
     def test_model_checks_stop_and_skip(self):
         page, pending = self.page, []
@@ -213,6 +213,54 @@ class AgentGroupTest(unittest.TestCase):
         page.locator('[data-action="chain-reset"]').click()
         self.assertEqual(page.locator('.chain-copy code').all_text_contents(), order)
         self.assertEqual(page.evaluate('window.scrollY'), 0)
+
+    def test_order_drag_and_position_input(self):
+        page = self.page
+        self.order_page()
+        page.fill('#chainSearch', 'beta')
+        for index in range(3):
+            page.locator('.chain-option').nth(index).click()
+        expect(page.locator('.chain-row')).to_have_count(3)
+        expect(page.locator('.chain-copy code')).to_have_text(['beta/m0', 'beta/m1', 'beta/m2'])
+
+        # 拖动第 3 项手柄到第 1 项上方
+        handle = page.locator('.chain-drag-handle').nth(2)
+        first_row = page.locator('.chain-row').first
+        box = first_row.bounding_box()
+        handle.scroll_into_view_if_needed()
+        hbox = handle.bounding_box()
+        page.mouse.move(hbox['x'] + hbox['width'] / 2, hbox['y'] + hbox['height'] / 2)
+        page.mouse.down()
+        page.mouse.move(hbox['x'] + hbox['width'] / 2, box['y'] + 5, steps=8)
+        page.mouse.up()
+        self.assertEqual(page.locator('.chain-copy code').all_text_contents(),
+                         ['beta/m2', 'beta/m0', 'beta/m1'])
+        self.assertEqual(page.locator('.chain-step').nth(0).input_value(), '1')
+        self.assertEqual(page.locator('.chain-step').nth(2).input_value(), '3')
+
+        # 输入编号把第 3 位移到第 1 位（回车提交）
+        third_input = page.locator('input.chain-step').nth(2)
+        third_input.click()
+        third_input.fill('1')
+        page.keyboard.press('Enter')
+        self.assertEqual(page.locator('.chain-copy code').all_text_contents(),
+                         ['beta/m1', 'beta/m2', 'beta/m0'])
+        self.assertEqual([el.input_value() for el in page.locator('input.chain-step').all()], ['1', '2', '3'])
+
+        # 越界编号自动收敛到末尾；撤销恢复原顺序
+        first_input = page.locator('input.chain-step').first
+        first_input.fill('99')
+        first_input.press('Tab')
+        self.assertEqual(page.locator('.chain-copy code').all_text_contents(),
+                         ['beta/m2', 'beta/m0', 'beta/m1'])
+        page.locator('[data-action="chain-save"]').click()
+        expect(page.locator('[data-action="chain-save"]')).to_be_disabled()
+        page.locator('.chain-row').nth(1).get_by_label('上移').click()
+        page.locator('[data-action="chain-reset"]').click()
+        self.assertEqual(page.locator('.chain-copy code').all_text_contents(),
+                         ['beta/m2', 'beta/m0', 'beta/m1'])
+        self.assertEqual(self.errors, [])
+        self.writes.clear()
 
     def test_visibility_search_only_changes_matches(self):
         page = self.page
@@ -377,13 +425,13 @@ class AgentGroupTest(unittest.TestCase):
         expect(page.locator(".model-main-row")).to_have_count(3)
         page.locator(".model-expand").first.click()
         page.locator('[data-action="model-layout"][data-layout="grid"]').click()
-        expect(page.locator(".model-card.expanded")).to_have_count(1)
+        expect(page.locator(".model-grid-card.expanded")).to_have_count(1)
         page.locator("#modelSearch").fill("模型 119")
-        expect(page.locator(".model-card")).to_have_count(1)
+        expect(page.locator(".model-grid-card")).to_have_count(1)
         self.alpha.click()
-        expect(page.locator(".model-card")).to_have_count(0)
+        expect(page.locator(".model-grid-card")).to_have_count(0)
         page.locator("#modelSearch").fill("")
-        expect(page.locator(".model-card")).to_have_count(3)
+        expect(page.locator(".model-grid-card")).to_have_count(3)
         page.select_option("#modelAgent", "alpha")
         expect(self.alpha).to_have_attribute("aria-expanded", "true")
         page.select_option("#modelAgent", "all")

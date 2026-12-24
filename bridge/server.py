@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import __version__
+from . import cc_switch
 from . import codex_config
 from . import login as login_center
 from .gateway import GatewayError, Router, anthropic_to_chat, chat_to_anthropic
@@ -39,6 +40,7 @@ class BridgeServer:
         self.logs = deque(maxlen=300)
         for entry in store.load_logs()[-150:]:
             self.logs.append(entry)
+        self._first_chunks = {}
         self.router = Router(manager, log=self.record)
         self.task_hub = TaskHub(manager)
         self.model_checks = ModelChecks(manager, self.record)
@@ -396,7 +398,10 @@ class BridgeServer:
                     self._json(200, {"exposure": server_self.manager.set_exposure(body)})
                     return
                 if path == "/api/routing":
-                    self._json(200, server_self.manager.set_routing_policy(body))
+                    try:
+                        self._json(200, server_self.manager.set_routing_policy(body))
+                    except ProviderError as exc:
+                        self._error(exc.status or 400, exc.message, exc.code)
                     return
                 if path == "/api/routing/chain":
                     try:
@@ -454,6 +459,12 @@ class BridgeServer:
                     except Exception as exc:
                         self._error(400, mask_text(exc, 300), "codex_restore_failed")
                     return
+                if path == "/api/cc-switch/import":
+                    try:
+                        self._json(200, cc_switch.import_to_cc_switch(server_self.manager, include_exposed=body.get("includeExposed", True)))
+                    except Exception as exc:
+                        self._error(400, mask_text(exc, 300), "cc_switch_import_failed")
+                    return
                 self._error(404, "未知的管理接口。", "not_found")
 
             def _handle_admin_delete(self, path):
@@ -482,13 +493,32 @@ class BridgeServer:
                         self._gateway_error(400, "请求体不是有效的 JSON 对象。", "invalid_json", "invalid_request_error")
                     return
                 started = time.time()
+                first_output_at = None
                 endpoint = path.rsplit("/", 1)[-1]
-                model_label = str(body.get("model") or "")
+                requested_model = str(body.get("model") or "")
+                model_label = requested_model
+                routed_model = ""
                 provider_label = ""
                 stream_mode = bool(body.get("stream"))
                 status_label = "ok"
+                status_code = 200
                 error_label = ""
                 tokens = {}
+                http_headers = {k.lower(): v for k, v in self.headers.items()}
+                app_label = (http_headers.get("user-agent") or http_headers.get("x-app") or "API 客户端").split("/")[0][:40] or "API 客户端"
+                reasoning_effort = str(body.get("reasoning_effort") or (body.get("reasoning") or {}).get("effort") or (body.get("thinking") or {}).get("budget_tokens") or "")
+
+                def note_first_chunk():
+                    nonlocal first_output_at
+                    if first_output_at is None:
+                        first_output_at = time.time()
+
+                def clean_chunk(chunk):
+                    nonlocal routed_model
+                    if chunk.get("_routed_model"):
+                        routed_model = chunk["_routed_model"]
+                    return {k: v for k, v in chunk.items() if not str(k).startswith("_")}
+
                 try:
                     if path == "/v1/chat/completions":
                         provider, model_id, public_model, stream = server_self.router.chat_stream(body)
@@ -499,10 +529,18 @@ class BridgeServer:
                             for chunk in stream:
                                 if chunk.get("usage"):
                                     tokens = chunk["usage"]
-                                self._write_sse_data(chunk)
+                                for choice in chunk.get("choices") or []:
+                                    delta = choice.get("delta") or {}
+                                    if delta.get("content") or delta.get("reasoning_content") or delta.get("tool_calls"):
+                                        note_first_chunk()
+                                        break
+                                self._write_sse_data(clean_chunk(chunk))
                             self._write_raw(b"data: [DONE]\n\n")
                         else:
-                            chunks = list(stream)
+                            chunks = [clean_chunk(c) for c in stream]
+                            for c in chunks:
+                                if c.get("choices"):
+                                    note_first_chunk()
                             completion = server_self.router.chat_from_chunks(chunks, public_model)
                             tokens = completion.get("usage") or {}
                             self._json(200, completion, extra=self._cors())
@@ -511,6 +549,8 @@ class BridgeServer:
                         if stream_mode:
                             self._start_sse()
                             for event in events:
+                                if event.get("type") in ("response.output_item.added", "response.output_text.delta"):
+                                    note_first_chunk()
                                 self._write_sse_event(event["type"], event)
                             final = holder.get("response") or {}
                         else:
@@ -521,8 +561,20 @@ class BridgeServer:
                             final = final or {"status": "failed", "error": {"message": "no response"}}
                             self._json(502 if final.get("status") == "failed" else 200, final, extra=self._cors())
                         model_label = (final or {}).get("model") or model_label
+                        routed_model = holder.get("routed_model") or routed_model
+                        chat_u = (holder.get("response") or {}).get("_chat_usage")
+                        if chat_u:
+                            tokens = chat_u
+                        else:
+                            u = (final or {}).get("usage") or {}
+                            details_in = u.get("input_tokens_details") or {}
+                            details_out = u.get("output_tokens_details") or {}
+                            tokens = {"prompt_tokens": u.get("input_tokens", 0), "completion_tokens": u.get("output_tokens", 0),
+                                      "prompt_tokens_details": {"cached_tokens": details_in.get("cached_tokens", 0)},
+                                      "completion_tokens_details": {"reasoning_tokens": details_out.get("reasoning_tokens", 0)}}
                         if final and final.get("status") == "failed":
                             status_label = "failed"
+                            status_code = 502
                             error_label = ((final.get("error") or {}).get("message") or "")[:200]
                     elif path == "/v1/messages":
                         chat_body = anthropic_to_chat(body)
@@ -531,19 +583,27 @@ class BridgeServer:
                         provider_label = provider.key
                         if stream_mode:
                             self._start_sse()
-                            for event, data in server_self.anthropic_events(stream, model_label):
+                            stats = {}
+                            for event, data in server_self.anthropic_events(stream, model_label, stats):
                                 if event == "error":
                                     status_label = "error"
+                                    status_code = 502
                                     error_label = str((data.get("error") or {}).get("message") or "")[:200]
+                                elif event in ("content_block_delta", "content_block_start"):
+                                    note_first_chunk()
                                 self._write_sse_event(event, data)
+                            tokens = stats.get("usage") or tokens
+                            if stats.get("routed_model"):
+                                routed_model = stats["routed_model"]
                         else:
-                            chunks = list(stream)
+                            chunks = [clean_chunk(c) for c in stream]
                             completion = server_self.router.chat_from_chunks(chunks, public_model)
                             tokens = completion.get("usage") or {}
                             message = chat_to_anthropic(completion, model_label)
                             self._json(200, message, extra=self._cors())
                 except GatewayError as exc:
                     status_label = "error"
+                    status_code = exc.status or 502
                     error_label = exc.message[:200]
                     if getattr(self, "_sse_started", False):
                         try:
@@ -556,6 +616,7 @@ class BridgeServer:
                         self._gateway_error(exc.status, exc.message, exc.code, "gateway_error")
                 except ProviderError as exc:
                     status_label = "error"
+                    status_code = exc.status or 502
                     error_label = exc.message[:200]
                     if getattr(self, "_sse_started", False):
                         try:
@@ -570,6 +631,7 @@ class BridgeServer:
                     status_label = "disconnected"
                 except Exception as exc:
                     status_label = "error"
+                    status_code = 500
                     error_label = mask_text(exc, 200)
                     if getattr(self, "_sse_started", False):
                         try:
@@ -582,12 +644,36 @@ class BridgeServer:
                         self._gateway_error(500, "网关内部错误：%s" % error_label, "internal_error", "gateway_error")
                 finally:
                     self.close_connection = True
+                    tokens = tokens or {}
+                    details_in = tokens.get("prompt_tokens_details") or {}
+                    details_out = tokens.get("completion_tokens_details") or {}
+                    cached_tokens = tokens.get("cached_tokens", details_in.get("cached_tokens", tokens.get("prompt_cache_hit_tokens", 0))) or 0
+                    cache_write_tokens = tokens.get("cache_creation_input_tokens", tokens.get("cache_write_tokens", 0)) or 0
+                    reasoning_tokens = details_out.get("reasoning_tokens", 0) or 0
+                    actual_ref = routed_model or model_label
+                    actual_provider = actual_ref.split("/", 1)[0] if "/" in actual_ref else provider_label
+                    actual_model = actual_ref.split("/", 1)[1] if "/" in actual_ref else actual_ref
+                    billing = ""
+                    for m in server_self.manager.public_models(include_disabled=True):
+                        if m.get("publicId") == actual_ref:
+                            billing = "免费" if m.get("free") else (m.get("billing") or ("倍率 ×%s" % m.get("multiplier") if m.get("multiplier") is not None else "计费未知"))
+                            break
+                    duration = round(time.time() - started, 2)
+                    first_latency = round(first_output_at - started, 2) if first_output_at is not None else None
+                    completion_tokens = tokens.get("completion_tokens", 0) or 0
+                    gen_seconds = max(0.01, (time.time() - first_output_at)) if first_output_at is not None else duration
+                    tps = round(completion_tokens / gen_seconds, 1) if completion_tokens else 0
                     entry = {
                         "time": time.strftime("%Y-%m-%d %H:%M:%S"), "endpoint": "/v1/" + endpoint,
-                        "model": model_label, "provider": provider_label, "stream": stream_mode,
-                        "status": status_label, "duration": round(time.time() - started, 2),
-                        "prompt_tokens": (tokens or {}).get("prompt_tokens", 0) or 0,
-                        "completion_tokens": (tokens or {}).get("completion_tokens", 0) or 0,
+                        "model": model_label, "routed_model": actual_ref, "model_name": actual_model,
+                        "provider": provider_label, "provider_name": actual_provider, "stream": stream_mode,
+                        "app": app_label, "reasoning_effort": reasoning_effort or "—",
+                        "status": status_label, "status_code": status_code, "duration": duration,
+                        "first_latency": first_latency, "tps": tps,
+                        "prompt_tokens": tokens.get("prompt_tokens", 0) or 0,
+                        "completion_tokens": completion_tokens,
+                        "cached_tokens": cached_tokens, "cache_write_tokens": cache_write_tokens,
+                        "reasoning_tokens": reasoning_tokens, "billing": billing,
                         "error": error_label,
                     }
                     if status_label != "ok" or getattr(self, "_sse_started", False) or not stream_mode:
@@ -788,8 +874,8 @@ class BridgeServer:
             529: "overloaded_error",
         }.get(status, "api_error")
 
-    @staticmethod
-    def anthropic_events(stream, model):
+    def anthropic_events(self, stream, model, stats=None):
+        stats = {} if stats is None else stats
         message_id = new_id("msg_")
         yield "message_start", {"type": "message_start", "message": {
             "id": message_id, "type": "message", "role": "assistant", "model": model, "content": [],
@@ -803,8 +889,11 @@ class BridgeServer:
         usage = {}
         try:
             for chunk in stream:
+                if chunk.get("_routed_model"):
+                    stats["routed_model"] = chunk["_routed_model"]
                 if chunk.get("usage"):
                     usage = chunk["usage"]
+                    stats["usage"] = usage
                 for choice in chunk.get("choices") or []:
                     delta = choice.get("delta") or {}
                     if choice.get("finish_reason"):

@@ -6,6 +6,38 @@
   const $ = (sel, root) => (root || document).querySelector(sel);
   const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 
+  const GROUPS_KEY = "agent-bridge-expanded-groups-v1";
+  const LOG_COLS_KEY = "agent-bridge-log-columns-v1";
+  // 请求日志列：相近指标合并展示，默认 8 列，仍可自定义勾选。
+  const LOG_COLUMNS = [
+    { id: "app", label: "应用", icon: "◈", width: "110px" },
+    { id: "provider", label: "供应商", icon: "▤", width: "116px" },
+    { id: "model", label: "模型", icon: "⬡", width: "185px" },
+    { id: "reasoning", label: "思考", icon: "✦", width: "70px" },
+    { id: "tokens", label: "Token / 缓存", icon: "▦", width: "205px" },
+    { id: "cost", label: "成本", icon: "¥", width: "82px" },
+    { id: "latency", label: "延迟 / 速度", icon: "⏱", width: "165px" },
+    { id: "status", label: "状态码", icon: "●", width: "84px" },
+    { id: "time", label: "时间", icon: "◷", width: "146px" },
+    { id: "endpoint", label: "接口", icon: "⌁", width: "124px" },
+    { id: "error", label: "错误", icon: "!", width: "170px" },
+  ];
+  const LOG_DEFAULT_COLS = ["app", "provider", "model", "reasoning", "tokens", "cost", "latency", "status", "time"];
+  function readLogCols() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(LOG_COLS_KEY) || "null");
+      if (Array.isArray(raw) && raw.length) {
+        const known = new Set(LOG_COLUMNS.map((c) => c.id));
+        const kept = raw.filter((id) => known.has(id));
+        if (kept.length) return kept;
+      }
+    } catch (e) { /* 本地存储不可用时使用默认列。 */ }
+    return LOG_DEFAULT_COLS.slice();
+  }
+  function saveLogCols() {
+    try { localStorage.setItem(LOG_COLS_KEY, JSON.stringify(S.logCols)); } catch (e) { /* 忽略存储失败。 */ }
+  }
+
   const S = {
     data: null,
     view: "overview",
@@ -16,7 +48,16 @@
     filterProvider: "all",
     queries: {},
     modelFilter: "all",
+    modelFreeOnly: false,
+    chainFreeOnly: false,
+    pgFreeOnly: false,
+    drawerFreeOnly: false,
+    taskFreeOnly: false,
     modelLayout: "list",
+    nameBusy: false,
+    ccSwitchBusy: false,
+    logCols: readLogCols(),
+    logColsOpen: false,
     expandedModels: {},
     checks: new Map(), checkRun: null, pendingChecks: null,
     providerLayout: "list",
@@ -73,7 +114,6 @@
   ];
   const CHECKIN_STATE_KEY = "agent-bridge-checkin-state-v1";
   const CHECKIN_CUSTOM_KEY = "agent-bridge-checkin-custom-v1";
-  const GROUPS_KEY = "agent-bridge-expanded-groups-v1";
   const expandedGroups = readExpandedGroups();
   const collapsedMatches = new Set();
 
@@ -254,9 +294,9 @@
       if (S.view === "tasks" && !taskChanged) return;
       if (polling && S.view === "expose" && (S.exposureBusy || S.chainBusy || (S.exposeTab === "order" && S.chainDraftDirty))) return;
       if (S.view === "playground" && (S.pg.menuOpen || S.pg.modelsOpen)) return;
-      const scrollTop = window.scrollY;
+      const scrollTop = $("#viewRoot")?.scrollTop || 0;
       renderAll();
-      requestAnimationFrame(() => window.scrollTo({ top: scrollTop, behavior: "instant" }));
+      requestAnimationFrame(() => { const root = $("#viewRoot"); if (root) root.scrollTop = scrollTop; });
     } catch (e) {
       if (!silent) console.warn("refresh failed", e);
     }
@@ -384,10 +424,33 @@
     return !q || [modelDisplayName(m), m.publicId, m.providerName, m.vendor, m.id].join(" ").toLowerCase().includes(q);
   }
   function filteringModels() {
-    return !!searchText() || (S.view === "models" && (S.filterProvider !== "all" || S.modelFilter !== "all"));
+    return !!searchText() || (S.view === "models" && (S.filterProvider !== "all" || S.modelFilter !== "all" || S.modelFreeOnly));
   }
+  // 模型列表统一使用的“免费模型”快捷筛选开关。
+  function freeFilterChip(flag, label, count, extraClass = "") {
+    const active = !!S[flag];
+    return '<button type="button" class="free-chip' + (active ? ' active' : '') + ' ' + extraClass + '" data-action="toggle-free-filter" data-flag="' + flag + '" aria-pressed="' + active + '" title="' + (active ? '取消只显示免费模型' : '只显示免费模型') + '">' + ICONS.bolt + '<span>' + label + '</span><em>' + count + '</em></button>';
+  }
+  const searchOpenGroups = new Set();
+  const searchClosedGroups = new Set();
   function resetMatches() {
-    for (const id of collapsedMatches) if (id.startsWith(groupId(""))) collapsedMatches.delete(id);
+    if (!searchText()) {
+      // 搜索期间临时展开/折叠的分组恢复到搜索开始前的状态。
+      const prefix = groupId("");
+      for (const id of searchOpenGroups) {
+        if (id.startsWith(prefix)) expandedGroups.delete(id);
+      }
+      for (const id of collapsedMatches) {
+        if (!id.startsWith(prefix)) continue;
+        expandedGroups.add(id);
+        collapsedMatches.delete(id);
+      }
+      for (const id of searchClosedGroups) {
+        if (id.startsWith(prefix)) expandedGroups.delete(id);
+      }
+      searchOpenGroups.clear();
+      searchClosedGroups.clear();
+    }
   }
   function agentGroups(models) {
     const groups = new Map();
@@ -403,7 +466,17 @@
   }
   function setGroupsOpen(keys, open) {
     if (filteringModels()) {
-      keys.forEach((key) => open ? collapsedMatches.delete(groupId(key)) : collapsedMatches.add(groupId(key)));
+      keys.forEach((key) => {
+        const id = groupId(key);
+        if (open) {
+          collapsedMatches.delete(id);
+          searchOpenGroups.add(id);
+        } else {
+          collapsedMatches.add(id);
+          searchOpenGroups.delete(id);
+          searchClosedGroups.add(id);
+        }
+      });
     } else {
       keys.forEach((key) => {
         const id = groupId(key);
@@ -473,8 +546,11 @@
     const name = model ? modelDisplayName(model) : status?.modelName || ref;
     const move = (offset, title, icon, disabled) =>
       '<button type="button" class="chain-icon" data-action="chain-move" data-index="' + index + '" data-dir="' + offset + '" title="' + title + '" aria-label="' + title + '"' + (disabled || S.chainBusy ? ' disabled' : '') + '>' + icon + '</button>';
+    const count = S.chainDraft.length;
+    const posLabel = '第 ' + (index + 1) + ' 位序号，输入编号调整顺序';
     return '<li class="chain-row' + (reason ? ' is-blocked' : '') + '" data-index="' + index + '">' +
-      '<span class="chain-step">' + (index + 1) + '</span><span class="chain-copy" title="' + esc(ref) + '"><b>' + esc(name) + '</b>' +
+      '<button type="button" class="chain-drag-handle" data-index="' + index + '" title="按住拖动调整顺序" aria-label="拖动调整第 ' + (index + 1) + ' 项顺序"' + (S.chainBusy ? ' disabled' : '') + '><svg viewBox="0 0 16 24" aria-hidden="true"><circle cx="5" cy="5" r="1.6"/><circle cx="11" cy="5" r="1.6"/><circle cx="5" cy="12" r="1.6"/><circle cx="11" cy="12" r="1.6"/><circle cx="5" cy="19" r="1.6"/><circle cx="11" cy="19" r="1.6"/></svg></button>' +
+      '<input type="number" class="chain-step' + (index === 0 ? ' is-first' : '') + '" data-action="chain-pos-input" data-index="' + index + '" value="' + (index + 1) + '" min="1" max="' + count + '" step="1" title="输入目标序号（1-' + count + '）后回车或失焦" aria-label="' + posLabel + '"' + (S.chainBusy ? ' disabled' : '') + '><span class="chain-copy" title="' + esc(ref) + '"><b>' + esc(name) + '</b>' +
       '<code>' + esc(ref) + '</code>' + (reason ? '<small>跳过 · ' + esc(reason) + '</small>' : '') + '</span>' +
       (model && !reason ? modelPrice(model) : '') + '<span class="chain-row-actions">' +
       (S.chainDraft.length > 2 ? move(-index, "置顶", '<svg viewBox="0 0 24 24"><path d="M5 4h14M12 20V8m-5 5 5-5 5 5"/></svg>', !index) : '') +
@@ -489,12 +565,18 @@
     const catalog = new Map(models.map((m) => [m.publicId, m]));
     const statuses = new Map((chain.status || []).map((entry) => [entry.publicId, entry]));
     const positions = new Map(draft.map((ref, i) => [ref, i + 1]));
-    const groups = agentGroups(models.filter((m) => matchesModel(m)));
-    let html = '<section class="settings-summary"><div><h2>统一模型 <code>' + name + '</code></h2>' +
-      '<p>按顺序尝试，额度耗尽或开始回复前失败时自动切换。加入的模型即使未单独公开，也会被调用并按各自规则计费。</p></div>' +
+    const freeCount = models.filter(isFreeModel).length;
+    const groups = agentGroups(models.filter((m) => matchesModel(m) && (!S.chainFreeOnly || isFreeModel(m))));
+    const savedName = chain.name || "omniroute";
+    const nameBusy = S.nameBusy;
+    let html = '<section class="settings-summary unified-head"><div><h2>统一模型 <code>' + name + '</code>' +
+      '<span class="unified-name-edit"><input type="text" id="unifiedModelName" class="unified-name-input" value="' + esc(savedName) + '" maxlength="60" spellcheck="false" autocomplete="off" aria-label="自定义统一模型名称" placeholder="omniroute"' + (nameBusy ? ' disabled' : '') + '>' +
+      '<button type="button" class="btn soft sm" data-action="unified-name-save"' + (nameBusy ? ' disabled' : '') + '>' + (nameBusy ? '保存中…' : '保存名称') + '</button></span></h2>' +
+      '<p>按顺序尝试，额度耗尽或开始回复前失败时自动切换。加入的模型即使未单独公开，也会被调用并按各自规则计费。' +
+      '<br><span class="unified-name-hint">名称可自定义（默认 <code>omniroute</code>），仅限小写字母、数字、点、下划线或短横线；改名后客户端需用新名称调用，旧名称不再可用。</span></p></div>' +
       '<button class="btn ghost sm" data-action="copy" data-copy="' + name + '">' + ICONS.copy + '复制模型名</button></section>';
     html += '<div class="chain-panel"><section class="chain-picker"><div class="chain-picker-head"><h3>添加模型</h3>' + groupControls(groups) + '</div>' +
-      modelSearch("chainSearch") + '<div class="chain-options">';
+      '<div class="chain-picker-tools">' + modelSearch("chainSearch") + freeFilterChip("chainFreeOnly", "只看免费", freeCount) + '</div><div class="chain-options">';
     if (!groups.length) html += '<div class="chain-empty">' + (models.length ? '没有匹配的模型，请换个关键词。' : '请先在总览连接 Agent，并在模型目录中启用模型。') + '</div>';
     groups.forEach((group) => {
       const added = group.models.filter((m) => positions.has(m.publicId)).length;
@@ -514,12 +596,12 @@
     if (!draft.length) {
       html += '<div class="chain-empty"><b>' + (S.chainDraftDirty ? '保存后将清空顺序' : '先添加一个模型') + '</b><p>点击模型加入列表，排在最前面的模型会优先使用。</p></div>';
     } else {
-      html += '<ol class="chain-list">' + draft.map((ref, i) => chainRow(ref, i, catalog.get(ref), statuses.get(ref))).join('') + '</ol>';
+      html += '<div class="chain-list-hint">拖动手柄调整顺序，或直接点击序号输入编号</div><ol class="chain-list">' + draft.map((ref, i) => chainRow(ref, i, catalog.get(ref), statuses.get(ref))).join('') + '</ol>';
     }
     const disabled = S.chainBusy || !S.chainDraftDirty ? ' disabled' : '';
     return html + '<div class="chain-actions"><button class="btn primary" data-action="chain-save"' + disabled + '>' +
       (S.chainBusy ? '正在保存…' : '保存顺序') + '</button><button class="btn ghost" data-action="chain-reset"' + disabled + '>撤销更改</button></div></section></div>' +
-      '<div class="chain-tools"><button class="link-btn" data-action="refresh-routing">同步模型与倍率</button><button class="link-btn" data-action="reset-route-health">清除临时冷却</button></div>';
+      '<div class="chain-tools"><button class="btn soft sm" data-action="cc-switch-import"' + (S.ccSwitchBusy ? ' disabled' : '') + '>' + (S.ccSwitchBusy ? '导入中…' : ICONS.bolt + '一键导入到 cc-switch') + '</button><button class="link-btn" data-action="refresh-routing">同步模型与倍率</button><button class="link-btn" data-action="reset-route-health">清除临时冷却</button></div>';
   }
 
   // ------------------------------------------------------------ 渲染：总览
@@ -658,7 +740,7 @@
       html += '<button class="provider-filter' + (S.providerFilter === id ? " active" : "") + '" data-action="provider-filter" data-filter="' + id + '">' + label + '<span>' + counts[id] + '</span></button>';
     });
     html += '</div><input id="providerSearch" class="provider-search" type="search" placeholder="搜索 Agent、产品或服务…" aria-label="搜索 Agent 产品" value="' + esc(S.providerQuery) + '"></div>';
-    html += '<div class="provider-grid' + (S.providerLayout === "list" ? " provider-list" : "") + '">';
+    html += '<div class="overview-scroll"><div class="provider-grid' + (S.providerLayout === "list" ? " provider-list" : "") + '">';
     visible.forEach((p) => { html += providerCard(p); });
     if (!visible.length) html += '<div class="panel provider-empty">没有匹配的产品，请调整搜索或筛选。</div>';
     html += '</div><p class="catalog-explainer">显示 ' + visible.length + ' / ' + all.length + ' 项 · 可接入表示已有适配器，连接成功后才会提供模型；安装识别不代表已接入。</p>';
@@ -682,6 +764,7 @@
       });
       html += "</tbody></table></div>";
     }
+    html += '</div>'; // 结束 overview-scroll
     $("#viewRoot").innerHTML = html;
   }
 
@@ -815,22 +898,23 @@
       ["tools", "工具调用", (m) => m.tools], ["images", "视觉", (m) => m.images], ["reasoning", "推理", (m) => m.reasoning]
     ];
     const matchesFilter = filters.find(([id]) => id === S.modelFilter)[2];
-    const filtered = models.filter((m) => (S.filterProvider === "all" || m.provider === S.filterProvider) && matchesFilter(m) && matchesModel(m));
+    const filtered = models.filter((m) => (S.filterProvider === "all" || m.provider === S.filterProvider) && matchesFilter(m) && matchesModel(m) && (!S.modelFreeOnly || isFreeModel(m)));
     return {models, agents, filters, filtered};
   }
   function renderModels() {
     const {models, agents, filters, filtered} = modelCatalog();
     const groups = agentGroups(filtered);
     const running = S.checkRun?.active;
+    const freeCount = models.filter(isFreeModel).length;
     let html = '<div class="filter-bar model-toolbar">' + modelSearch("modelSearch") +
       '<select id="modelAgent" aria-label="按 Agent 筛选"><option value="all">全部 Agent</option>' + agents.map((p) =>
         '<option value="' + esc(p.key) + '"' + (S.filterProvider === p.key ? ' selected' : '') + '>' + esc(p.name + " " + (p.regionLabel || "")) + ' (' + p.models.length + ')</option>'
       ).join('') + '</select><select id="modelFilter" aria-label="按状态或能力筛选">' + filters.map(([id, label]) =>
         '<option value="' + id + '"' + (S.modelFilter === id ? ' selected' : '') + '>' + label + '</option>'
-      ).join('') + '</select><div class="model-view-toggle">' + [["list", "列表"], ["grid", "卡片"]].map(([id, label]) =>
+      ).join('') + '</select>' + freeFilterChip("modelFreeOnly", "只看免费", freeCount) + '<div class="model-view-toggle">' + [["list", "列表"], ["grid", "卡片"]].map(([id, label]) =>
         '<button class="view-toggle' + (S.modelLayout === id ? ' active' : '') + '" data-action="model-layout" data-layout="' + id + '" aria-pressed="' + (S.modelLayout === id) + '">' + label + '</button>'
       ).join('') + '</div></div>';
-    html += '<div class="model-results"><span>共 ' + filtered.length + ' 个模型 · ' + groups.length + ' 个 Agent</span>' +
+    html += '<div class="model-results"><span>共 ' + filtered.length + ' 个模型 · ' + groups.length + ' 个 Agent · ' + (S.modelLayout === 'grid' ? '卡片视图' : '列表视图') + '</span>' +
       (filteringModels() ? '<button class="link-btn" data-action="reset-filters">清除筛选</button>' : '') +
       '<button class="btn primary sm" data-action="test-filtered"' + (running || !filtered.some((m) => !checkBlocked(m)) ? ' disabled' : '') + '>' +
       (filteringModels() ? '测试筛选结果' : '测试全部') + '</button>' + groupControls(groups) + '</div>' + checkSummary();
@@ -868,7 +952,7 @@
       const note = result && !result.ok && !checkBlocked(m) ? '<div class="check-reason">' + esc(result.message) + '</div>' : '';
       const details = expanded ? modelDetails(m, provider.plan || {}) : '';
       if (grid) {
-        html += '<article class="model-card' + (expanded ? ' expanded' : '') + '" title="' + title + '">' + name +
+        html += '<article class="model-card model-grid-card' + (expanded ? ' expanded' : '') + '" title="' + title + '">' + name +
           '<div class="model-card-meta"><span>上下文 ' + esc(fmtContext(m.context)) + '</span>' + modelPrice(m) + '</div>' + tags + note + details +
           '<div class="model-card-actions">' + modelSwitch(m) + modelStatus(m) + checkButton(m) + copyModel(m) + '</div></article>';
       } else {
@@ -971,7 +1055,8 @@
   // ------------------------------------------------------------ 渲染：免费模型
   function renderFreeModels() {
     const free = allModels().filter(isFreeModel);
-    const groups = agentGroups(free.filter((m) => matchesModel(m)));
+    const allCount = allModels().length;
+    const groups = agentGroups(free.filter((m) => matchesModel(m) && (!S.modelFreeOnly || isFreeModel(m))));
     const routing = S.data.routing || {};
     const candidates = routing.freeModels ?? free.filter((m) => m.enabled && m.exposed).length;
     const auto = routing.policy?.freeRouting !== false;
@@ -980,7 +1065,7 @@
     let html = '<section class="settings-summary"><div><h2>免费路由 <code>free</code> <span class="section-count">' + candidates + ' 个候选</span></h2>' +
       '<p>已启用且对外可见的免费模型进入候选。额度用尽时优先尝试其他模型。</p></div>' +
       '<div class="free-switch"><span>自动路由优先免费</span><button class="switch' + (auto ? ' on' : '') + '" data-action="toggle-free-routing" role="switch" aria-checked="' + auto + '" aria-label="自动路由优先免费"></button></div></section>';
-    html += '<div class="filter-bar">' + modelSearch("freeSearch") + '<button class="btn ghost sm" data-action="refresh-routing">' + ICONS.refresh + '同步模型</button>' + groupControls(groups) + '</div>';
+    html += '<div class="filter-bar">' + modelSearch("freeSearch") + freeFilterChip("modelFreeOnly", "只看免费", free.length) + '<button class="btn ghost sm" data-action="refresh-routing">' + ICONS.refresh + '同步模型</button>' + groupControls(groups) + '</div>';
     if (!groups.length) html += '<div class="panel empty">' + (free.length ? '没有匹配的模型，请换个关键词。' : '暂无免费模型，连接 Agent 后会自动发现。') + '</div>';
     groups.forEach((group) => {
       html += agentGroup(group, (list) => list.map((m) => {
@@ -1054,8 +1139,9 @@
     html += '<div class="form-row"><div class="free-quick"><span>自动路由优先免费</span><button type="button" class="switch' + (freeOn ? " on" : "") + '" data-action="pg-toggle-free" role="switch" aria-checked="' + freeOn + '" aria-label="自动路由优先免费"></button><b class="free-state">' + (freeOn ? "已开启" : "已关闭") + '</b><button type="button" class="btn soft sm' + (pg.model === "free" ? " active" : "") + '" data-action="pg-free"' + (hasFree ? '' : ' disabled title="暂无对外可见的免费模型"') + '>使用免费模型</button></div>';
     html += '<label>选择模型</label><div class="model-picker model-picker-second"><button type="button" class="model-picker-trigger" data-action="pg-toggle-model" aria-expanded="' + (pg.modelsOpen ? "true" : "false") + '" title="' + esc(selected ? modelDescription(selected) : "") + '"><span>' + (selected ? '<span class="picker-selected-name"><b>' + esc(modelDisplayName(selected)) + '</b>' + modelPrice(selected) + '</span><small>' + esc(selected.publicId) + '</small>' : '<span class="picker-placeholder">请先选择 Agent</span>') + '</span><i>⌄</i></button><div class="model-picker-hint">' + (pg.model === "free" ? '使用 free 自动选择免费模型，点击上方模型可改回手动选择' : (currentAgent ? '仅显示 ' + esc(currentAgent.name) + ' 对外可见的模型' : '请先连接 Agent，并在「对外暴露」中勾选模型')) + '</div></div></div>';
     if (pg.modelsOpen && currentAgent) {
-      const matches = models.filter((m) => m.provider === currentAgent.key && matchesModel(m));
-      html += modelSearch("pgSearch", "playground", "搜索模型名称或 ID") + '<div class="model-selection-panel">' +
+      const matches = models.filter((m) => m.provider === currentAgent.key && matchesModel(m) && (!S.pgFreeOnly || isFreeModel(m)));
+      const pgFreeCount = models.filter((m) => m.provider === currentAgent.key && isFreeModel(m)).length;
+      html += '<div class="pg-filter-row">' + modelSearch("pgSearch", "playground", "搜索模型名称或 ID") + freeFilterChip("pgFreeOnly", "只看免费", pgFreeCount) + '</div><div class="model-selection-panel">' +
         (matches.length ? matches.map((m) => modelOption(m, pg)).join("") : '<div class="picker-empty">没有匹配的模型</div>') + '</div>';
     }
     html += '<div class="form-row prompt-row"><label>测试内容</label><textarea class="input" id="pgPrompt" placeholder="输入一条消息，例如：用三句话介绍你自己">' + esc(pg.prompt) + "</textarea>" +
@@ -1146,7 +1232,7 @@
         "<h3 class=\"block-title\">等效配置（config.toml）</h3>" + codeBlock("code-codex", sn.codexToml) + "</div>" +
         '<div><h3 class="block-title">说明</h3><ol class="steps">' +
         "<li>点击「备份并配置 Codex」后，本程序会写入 <code>~/.codex/config.toml</code>，并把本地 API Key 写入用户环境变量 <code>AGENT_BRIDGE_API_KEY</code>。</li>" +
-        "<li>网关实现了 Responses API 的文本、图片 URL、函数与自定义工具转换；内置网络搜索等 Codex 服务端工具不支持，配置时会自动关闭 web_search。</li>" +
+        "<li>网关实现了 Responses API 的文本、图片 URL、函数与自定义工具转换；内置网络搜索等 Codex 服务端工具不支持，配置时会写入 web_search = \"disabled\"，若客户端仍发送此类工具网关也会自动忽略。</li>" +
         "<li>Trae 模型不支持结构化工具调用，不建议在 Codex 里选择 Trae 模型；优先使用 WorkBuddy 或 DeepSeek。</li>" +
         "<li>需要撤销时点击「还原原配置」，会恢复原始 config.toml 与环境变量。</li></ol></div></div>";
     } else if (S.guideTab === "claude") {
@@ -1182,26 +1268,93 @@
   }
 
   // ------------------------------------------------------------ 渲染：日志
+  function fmtTokens(n) {
+    if (n == null || n === "" || !Number(n)) return "—";
+    return fmtNum(n);
+  }
+  function fmtSeconds(n) {
+    if (n == null || n === "" || !Number.isFinite(Number(n))) return "—";
+    const v = Number(n);
+    return v >= 60 ? Math.floor(v / 60) + "m " + (v % 60).toFixed(1).padStart(4, "0") + "s" : v.toFixed(2) + "s";
+  }
+  function fmtCostText(text) {
+    if (!text) return "—";
+    const s = String(text);
+    if (s === "免费") return '<span class="free-badge">免费</span>';
+    if (/^\$/.test(s)) return '<span class="log-cost">' + esc(s) + "</span>";
+    return '<span class="mono-sm">' + esc(s) + "</span>";
+  }
+  function logTag(label, value, cls = "") {
+    return '<span class="log-tag ' + cls + '"><i>' + label + '</i><b>' + esc(value) + '</b></span>';
+  }
+  function logCell(col, log) {
+    const input = Number(log.prompt_tokens || 0);
+    const output = Number(log.completion_tokens || 0);
+    const hit = Number(log.cached_tokens || 0);
+    const inputNew = Math.max(0, input - hit);
+    const cacheRate = input ? Math.round(hit / input * 100) : 0;
+    switch (col.id) {
+      case "app": return '<span class="log-app" title="' + esc(log.app || "") + '">' + esc(log.app || "API 客户端") + "</span>";
+      case "provider": return '<span class="log-provider" title="' + esc(log.provider_name || log.provider || "") + '">' + esc(log.provider_name || log.provider || "—") + "</span>";
+      case "model": {
+        const display = log.model_name || log.model || "—";
+        const full = log.routed_model || log.model || "";
+        return '<div class="log-model" title="' + esc(full) + '"><b>' + esc(display) + "</b>" + (full && full !== display ? "<code>" + esc(full) + "</code>" : "") + "</div>";
+      }
+      case "reasoning": return log.reasoning_effort && log.reasoning_effort !== "—"
+        ? '<span class="log-effort">' + esc(log.reasoning_effort) + "</span>" : "—";
+      case "tokens": {
+        const top = '<span class="log-tokens-top">' + logTag("↓", fmtNum(inputNew), "in") + logTag("↑", fmtNum(output), "out") + '</span>';
+        const sub = '<span class="log-tokens-sub">' + (hit ? '<i class="log-cache">缓存 ' + fmtNum(hit) + " · " + cacheRate + "%</i>" : '') +
+          (log.cache_write_tokens ? '<i class="log-cache">写入 ' + fmtNum(log.cache_write_tokens) + '</i>' : '') +
+          (log.reasoning_tokens ? '<i class="log-reason">思考 ' + fmtNum(log.reasoning_tokens) + '</i>' : '') +
+          (log.requested_tokens ? '<i class="log-cache">请求 ' + fmtNum(log.requested_tokens) + '</i>' : '') + '</span>';
+        return '<div class="log-tokens">' + top + (sub.innerHTML ? sub : "") + "</div>";
+      }
+      case "cost": return fmtCostText(log.billing);
+      case "latency": {
+        const first = log.first_latency != null ? fmtSeconds(log.first_latency) : "—";
+        const total = fmtSeconds(log.duration);
+        const tps = log.tps ? esc(log.tps) + " tok/s" : "—";
+        const cls = log.first_latency != null && log.first_latency >= 10 ? "warn" : "";
+        return '<div class="log-latency-inline"><span class="log-tag ' + cls + '"><i>首字</i><b>' + esc(first) + '</b></span>' +
+          '<span class="mono-sm">·</span><span class="mono-sm">总 ' + esc(total) + '</span>' +
+          '<span class="mono-sm">· ' + tps + '</span></div>';
+      }
+      case "status": {
+        const code = log.status_code || (log.status === "ok" ? 200 : "—");
+        const cls = log.status === "ok" ? "ok" : "err";
+        return '<span class="log-status ' + cls + '">' + esc(code) + "</span>";
+      }
+      case "time": return '<span class="mono-sm">' + esc(log.time || "") + "</span>";
+      case "endpoint": return '<span class="mono-sm">' + esc(log.endpoint || "") + (log.stream ? " · 流式" : "") + "</span>";
+      case "error": return '<div class="log-err" title="' + esc(log.error || "") + '">' + esc(log.error || "") + "</div>";
+      default: return "—";
+    }
+  }
   function renderLogs() {
     const logs = (S.data && S.data.logs) || [];
+    const cols = LOG_COLUMNS.filter((c) => S.logCols.includes(c.id));
     let html = '<div class="filter-bar"><div class="chip-row"><span class="badge off">共 ' + logs.length + " 条记录</span></div>" +
-      '<span style="flex:1"></span><button class="btn ghost sm" data-action="logs-refresh">' + ICONS.refresh + "刷新</button>" +
+      '<span style="flex:1"></span><button class="btn ghost sm" data-action="logs-columns" aria-expanded="' + S.logColsOpen + '">自定义列 (' + cols.length + '/' + LOG_COLUMNS.length + ')</button>' +
+      '<button class="btn ghost sm" data-action="logs-refresh">' + ICONS.refresh + "刷新</button>" +
       '<button class="btn danger sm" data-action="logs-clear">' + ICONS.trash + "清空</button></div>";
-    html += '<div class="panel"><table class="data"><thead><tr><th>时间</th><th>接口</th><th>模型</th><th>状态</th><th>耗时</th><th>Tokens</th><th>错误</th></tr></thead><tbody>';
+    if (S.logColsOpen) {
+      html += '<div class="log-columns-panel"><div class="log-columns-head"><b>选择要显示的列</b>' +
+        '<button class="link-btn" data-action="logs-columns-all">全选</button>' +
+        '<button class="link-btn" data-action="logs-columns-reset">恢复默认</button></div><div class="log-columns-grid">' +
+        LOG_COLUMNS.map((c) => '<label class="log-col-item"><input type="checkbox" data-action="log-col-toggle" data-col="' + c.id + '"' + (S.logCols.includes(c.id) ? " checked" : "") + '><span>' + c.label + "</span></label>").join("") +
+        "</div></div>";
+    }
+    html += '<div class="panel logs-panel"><div class="logs-scroll"><table class="data logs-table"><thead><tr>' +
+      cols.map((c) => '<th style="min-width:' + c.width + '"><span class="log-th"><i>' + c.icon + '</i>' + c.label + '</span></th>').join("") + "</tr></thead><tbody>";
     if (!logs.length) {
-      html += '<tr><td colspan="7"><div class="empty">' + ICONS.bolt + "<b>还没有请求记录</b>在测试台发一条消息，或让其他应用调用本地网关后这里会出现日志。</div></td></tr>";
+      html += '<tr><td colspan="' + Math.max(1, cols.length) + '"><div class="empty">' + ICONS.bolt + "<b>还没有请求记录</b>在测试台发一条消息，或让其他应用调用本地网关后这里会出现日志。</div></td></tr>";
     }
     logs.forEach((log) => {
-      const status = log.status || "ok";
-      html += "<tr><td class=\"mono-sm\">" + esc(log.time || "") + "</td>" +
-        "<td class=\"mono-sm\">" + esc(log.endpoint || "") + (log.stream ? " · 流式" : "") + "</td>" +
-        '<td class="model-cell"><b>' + esc(log.model || "—") + "</b>" + (log.provider ? "<code>" + esc(log.provider) + "</code>" : "") + "</td>" +
-        '<td><span class="log-status ' + esc(status) + '">' + esc(status) + "</span></td>" +
-        '<td class="mono-sm">' + esc(log.duration != null ? log.duration + "s" : "—") + "</td>" +
-        '<td class="mono-sm">' + (log.prompt_tokens || log.completion_tokens ? esc(log.prompt_tokens + " / " + log.completion_tokens) : "—") + "</td>" +
-        '<td><div class="log-err" title="' + esc(log.error || "") + '">' + esc(log.error || "") + "</div></td></tr>";
+      html += "<tr>" + cols.map((c) => "<td>" + logCell(c, log) + "</td>").join("") + "</tr>";
     });
-    html += "</tbody></table></div>";
+    html += "</tbody></table></div></div>";
     $("#viewRoot").innerHTML = html;
   }
 
@@ -1514,7 +1667,10 @@
   function filterDrawerModels() {
     const query = searchText("drawer");
     const rows = $$("#drawer .dr-model");
-    for (const row of rows) row.hidden = !row.dataset.search.includes(query);
+    for (const row of rows) {
+      const freeOk = !S.drawerFreeOnly || row.dataset.free === "1";
+      row.hidden = !row.dataset.search.includes(query) || !freeOk;
+    }
     const empty = $("#drawer .dr-empty");
     if (empty) empty.hidden = rows.some((row) => !row.hidden);
   }
@@ -1595,14 +1751,17 @@
       const list = p.models || [];
       html += '<div class="dr-section"><h4>模型（' + list.length + "）</h4>";
       if (!list.length) html += '<div class="note">' + (p.status === "connected" ? "该产品没有返回模型。" : "连接后这里会列出可用模型。") + "</div>";
-      if (list.length) html += modelSearch("drawerSearch", "drawer", "搜索模型名称或 ID") + '<p class="dr-empty" hidden>没有匹配的模型</p>';
-      html += '<div class="dr-models">';
       const live = new Map(S.data.models.map((m) => [m.publicId, m]));
-      list.forEach((entry) => {
+      const drawerModels = list.map((entry) => {
         const publicId = p.key + "/" + entry.id;
-        const m = live.get(publicId) || {...entry, provider: p.key, publicId};
+        return {entry, publicId, m: live.get(publicId) || {...entry, provider: p.key, publicId}};
+      });
+      const drawerFreeCount = drawerModels.filter((item) => isFreeModel(item.m)).length;
+      if (list.length) html += '<div class="dr-filter-row">' + modelSearch("drawerSearch", "drawer", "搜索模型名称或 ID") + freeFilterChip("drawerFreeOnly", "只看免费", drawerFreeCount) + '</div><p class="dr-empty" hidden>没有匹配的模型</p>';
+      html += '<div class="dr-models">';
+      drawerModels.forEach(({publicId, m}) => {
         const info = [m.context ? "上下文 " + fmtContext(m.context) : "", modelCost(m), m.note].filter(Boolean);
-        html += '<div class="dr-model" data-search="' + esc((modelDisplayName(m) + " " + publicId).toLowerCase()) + '" title="' + esc(modelDescription(m)) + '">' +
+        html += '<div class="dr-model" data-search="' + esc((modelDisplayName(m) + " " + publicId).toLowerCase()) + '" data-free="' + (isFreeModel(m) ? '1' : '0') + '" title="' + esc(modelDescription(m)) + '">' +
           '<div class="m-info"><b>' + esc(modelDisplayName(m)) + '</b><code>' + esc(publicId) + '</code><small>' + esc(info.join(" · ")) + '</small></div>' +
           modelStatus(m) + copyModel(m) + modelSwitch(m) + '</div>';
       });
@@ -1829,6 +1988,13 @@
     S.chainError = "";
     renderExpose();
   }
+  function moveChainItem(from, to) {
+    const draft = S.chainDraft.slice();
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || from >= draft.length || to < 0 || to >= draft.length || from === to) return false;
+    draft.splice(to, 0, draft.splice(from, 1)[0]);
+    editChain(draft);
+    return true;
+  }
   function currentPage() {
     return S.view === "expose" && S.exposeTab === "order" ? "expose&tab=order" : S.view;
   }
@@ -1856,7 +2022,7 @@
       S.exposeTab = el.dataset.tab;
       history.replaceState(null, "", "#" + currentPage());
       renderView();
-      window.scrollTo(0, 0);
+      const root = $("#viewRoot"); if (root) root.scrollTop = 0;
     } else if (action === "chain-add") {
       const ref = el.dataset.ref;
       if (!ref || S.chainDraft.includes(ref)) return;
@@ -1899,6 +2065,40 @@
       }
     } else if (action === "chain-reset") {
       editChain((S.data.routeChain?.models || []).slice());
+    } else if (action === "unified-name-save") {
+      const input = $("#unifiedModelName");
+      const value = (input ? input.value : "").trim().toLowerCase();
+      if (!value) { toast("请输入统一模型名称", "err"); return; }
+      if (S.nameBusy) return;
+      S.nameBusy = true;
+      renderExpose();
+      try {
+        const result = await api("/api/routing", "POST", { unifiedModel: value });
+        S.data.routing = result;
+        S.data.routeChain = result.unified;
+        S.chainDraft = result.unified.models.slice();
+        toast("统一模型名称已保存为 " + result.unified.name + "，下次请求生效");
+        // 改名后自动同步 cc-switch 模型目录
+        try { await api("/api/cc-switch/import", "POST", { includeExposed: true }); } catch (e) { /* 导入失败不阻塞改名。 */ }
+      } catch (e) {
+        toast(e.message || "名称保存失败", "err");
+      } finally {
+        S.nameBusy = false;
+        if (S.view === "expose") renderExpose();
+      }
+    } else if (action === "cc-switch-import") {
+      if (S.ccSwitchBusy) return;
+      S.ccSwitchBusy = true;
+      renderExpose();
+      try {
+        const r = await api("/api/cc-switch/import", "POST", { includeExposed: true });
+        toast("已导入 cc-switch：" + r.models + " 个模型（" + (r.db || "目录已更新") + "）");
+      } catch (e) {
+        toast(e.message || "导入失败", "err");
+      } finally {
+        S.ccSwitchBusy = false;
+        if (S.view === "expose") renderExpose();
+      }
     } else if (action === "reset-route-health") {
       try {
         await api("/api/routing/health/reset", "POST", {});
@@ -2165,7 +2365,39 @@
       resetMatches();
       renderModels();
     } else if (action === "model-layout") {
-      S.modelLayout = el.dataset.layout === "grid" ? "grid" : "list"; renderModels();
+      const next = el.dataset.layout === "grid" ? "grid" : "list";
+      if (S.modelLayout !== next) {
+        S.modelLayout = next;
+        // 切换视图时只确保已经展开的分组立即重绘为卡片/列表；没有展开的分组保持用户的选择。
+      }
+      renderModels();
+    } else if (action === "toggle-free-filter") {
+      const flag = el.dataset.flag;
+      if (!flag) return;
+      S[flag] = !S[flag];
+      if (flag === "modelFreeOnly" && S.view === "models" && S.modelFreeOnly) {
+        setGroupsOpen(agentGroups(modelCatalog().filtered).map((g) => g.key), true);
+      }
+      if (flag === "drawerFreeOnly") {
+        filterDrawerModels();
+        return;
+      }
+      renderView();
+    } else if (action === "logs-columns") {
+      S.logColsOpen = !S.logColsOpen;
+      renderLogs();
+    } else if (action === "logs-columns-all") {
+      S.logCols = LOG_COLUMNS.map((c) => c.id); saveLogCols(); renderLogs();
+    } else if (action === "logs-columns-reset") {
+      S.logCols = LOG_DEFAULT_COLS.slice(); saveLogCols(); renderLogs();
+    } else if (action === "log-col-toggle") {
+      const col = el.dataset.col;
+      if (!col) return;
+      const set = new Set(S.logCols);
+      if (el.checked) set.add(col); else set.delete(col);
+      S.logCols = LOG_COLUMNS.filter((c) => set.has(c.id)).map((c) => c.id);
+      saveLogCols();
+      renderLogs();
     } else if (action === "toggle-model-details") {
       const modelId = el.dataset.modelId || "";
       if (modelId) S.expandedModels[modelId] = !S.expandedModels[modelId];
@@ -2175,8 +2407,9 @@
     } else if (action === "pg-chip") {
       S.pg.prompt = el.dataset.text; renderPlayground();
     } else if (action === "pg-toggle") {
-      const scroll = window.scrollY;
-      S.pg.menuOpen = !S.pg.menuOpen; renderPlayground(); window.scrollTo({top: scroll, behavior: "instant"}); const trigger = $(".agent-picker .model-picker-trigger"); if (trigger) trigger.focus({preventScroll:true});
+      const root = $("#viewRoot");
+      const scroll = root ? root.scrollTop : 0;
+      S.pg.menuOpen = !S.pg.menuOpen; renderPlayground(); if (root) root.scrollTop = scroll; const trigger = $(".agent-picker .model-picker-trigger"); if (trigger) trigger.focus({preventScroll:true});
     } else if (action === "pg-agent") {
       const key = el.dataset.provider || "";
       const list = directModels().filter((m) => m.provider === key);
@@ -2198,28 +2431,31 @@
         toast(!current ? "已开启优先免费" : "已关闭优先免费");
       } catch (e) { toast(e.message, "err"); }
     } else if (action === "pg-free") {
-      const scroll = window.scrollY;
+      const root = $("#viewRoot");
+      const scroll = root ? root.scrollTop : 0;
       S.queries.playground = "";
       S.pg.model = "free";
       S.pg.modelsOpen = false;
       renderPlayground();
-      window.scrollTo({top: scroll, behavior: "instant"});
+      if (root) root.scrollTop = scroll;
     } else if (action === "pg-toggle-model") {
       if (!S.pg.provider) { toast("请先选择 Agent", "err"); return; }
-      const scroll = window.scrollY;
+      const root = $("#viewRoot");
+      const scroll = root ? root.scrollTop : 0;
       S.pg.modelsOpen = !S.pg.modelsOpen;
       S.queries.playground = "";
       renderPlayground();
-      window.scrollTo({top: scroll, behavior: "instant"});
+      if (root) root.scrollTop = scroll;
       $("#pgSearch")?.focus();
     } else if (action === "pg-select") {
       S.queries.playground = "";
       S.pg.model = el.dataset.modelId || "";
       S.pg.menuOpen = false;
       S.pg.modelsOpen = false;
-      const scroll = window.scrollY;
+      const root = $("#viewRoot");
+      const scroll = root ? root.scrollTop : 0;
       renderPlayground();
-      window.scrollTo({top: scroll, behavior: "instant"});
+      if (root) root.scrollTop = scroll;
       const trigger = $(".model-picker-second .model-picker-trigger");
       if (trigger) trigger.focus();
     } else if (action === "pg-run") {
@@ -2331,6 +2567,102 @@
   }
 
   // ------------------------------------------------------------ 绑定
+  function commitChainPosition(input) {
+    const index = Number(input.dataset.index);
+    const count = S.chainDraft.length;
+    const raw = input.value.trim();
+    const target = Math.max(1, Math.min(count, Math.floor(Number(raw) || 0)));
+    if (!raw || !Number.isFinite(Number(raw))) {
+      input.value = String(index + 1);
+      return;
+    }
+    input.value = String(target);
+    if (!moveChainItem(index, target - 1)) {
+      // 未移动时也触发一次重绘，让输入框回到规范位置
+      renderExpose();
+    }
+  }
+
+  function bindChainDrag() {
+    let drag = null;
+    const clearMarkers = () => {
+      $$(".chain-row.drop-before, .chain-row.drop-after, .chain-row.is-dragging").forEach((row) => {
+        row.classList.remove("drop-before", "drop-after", "is-dragging");
+      });
+    };
+    const targetFromPoint = (x, y) => {
+      const rows = $$(".chain-list .chain-row");
+      if (!rows.length) return null;
+      const el = document.elementFromPoint(x, y);
+      const hitRow = el && el.closest && el.closest(".chain-row");
+      if (hitRow && hitRow.parentElement.classList.contains("chain-list")) {
+        const idx = Number(hitRow.dataset.index);
+        const rect = hitRow.getBoundingClientRect();
+        const after = y > rect.top + rect.height / 2;
+        return {index: after ? idx + 1 : idx, markerRow: hitRow, after};
+      }
+      const first = rows[0].getBoundingClientRect();
+      const last = rows[rows.length - 1].getBoundingClientRect();
+      if (y < first.top) return {index: 0, markerRow: rows[0], after: false};
+      if (y > last.bottom) return {index: rows.length, markerRow: rows[rows.length - 1], after: true};
+      // 鼠标落在列表行之间缝隙或横向边缘时，按纵向距离找最近行
+      let best = null, bestDist = Infinity;
+      rows.forEach((row) => {
+        const r = row.getBoundingClientRect();
+        const dy = y < r.top ? r.top - y : (y > r.bottom ? y - r.bottom : 0);
+        if (dy < bestDist) { bestDist = dy; best = row; }
+      });
+      const idx = Number(best.dataset.index);
+      const r = best.getBoundingClientRect();
+      const after = y > r.top + r.height / 2;
+      return {index: after ? idx + 1 : idx, markerRow: best, after};
+    };
+    document.addEventListener("pointerdown", (ev) => {
+      const handle = ev.target.closest && ev.target.closest(".chain-drag-handle");
+      if (!handle || S.chainBusy || ev.button !== 0) return;
+      ev.preventDefault();
+      drag = {index: Number(handle.dataset.index), x: ev.clientX, y: ev.clientY, active: false, target: null};
+    });
+    document.addEventListener("pointermove", (ev) => {
+      if (!drag) return;
+      drag.x = ev.clientX;
+      drag.y = ev.clientY;
+      if (!drag.active) {
+        drag.active = true;
+        document.body.classList.add("chain-drag-active");
+        $('.chain-row[data-index="' + drag.index + '"]')?.classList.add("is-dragging");
+      }
+      const list = $(".chain-list");
+      if (list) {
+        const rect = list.getBoundingClientRect();
+        if (ev.clientY < rect.top + 36) list.scrollTop -= 12;
+        else if (ev.clientY > rect.bottom - 36) list.scrollTop += 12;
+      }
+      drag.target = targetFromPoint(ev.clientX, ev.clientY);
+      $$(".chain-row.drop-before, .chain-row.drop-after").forEach((row) => row.classList.remove("drop-before", "drop-after"));
+      if (drag.target && drag.target.markerRow) {
+        drag.target.markerRow.classList.add(drag.target.after ? "drop-after" : "drop-before");
+      }
+      if (ev.cancelable) ev.preventDefault();
+    }, {passive: false});
+    const finish = (cancelled) => {
+      if (!drag) return;
+      const current = drag;
+      drag = null;
+      document.body.classList.remove("chain-drag-active");
+      clearMarkers();
+      if (cancelled || !current.active || !current.target) return;
+      let to = current.target.index;
+      if (to > current.index) to -= 1;
+      to = Math.max(0, Math.min(S.chainDraft.length - 1, to));
+      if (moveChainItem(current.index, to)) {
+        $('.chain-row[data-index="' + to + '"]')?.scrollIntoView({block: "nearest"});
+      }
+    };
+    document.addEventListener("pointerup", () => finish(false));
+    document.addEventListener("pointercancel", () => finish(true));
+  }
+
   function bind() {
     document.addEventListener("click", (ev) => {
       if (S.pg.menuOpen && !ev.target.closest(".agent-picker")) {
@@ -2350,7 +2682,7 @@
         closeDrawer(); location.hash = currentPage();
         renderAll();
         if (S.view === "tasks") refreshTaskHub().then(() => { if (S.view === "tasks") renderTaskHub(); }).catch((e) => { S.taskHub.error = e.message; renderTaskHub(); });
-        requestAnimationFrame(() => window.scrollTo({ top: S.viewScroll[currentPage()] || 0, behavior: "instant" }));
+        requestAnimationFrame(() => { const root = $("#viewRoot"); if (root) root.scrollTop = S.viewScroll[currentPage()] || 0; });
         return;
       }
       const el = ev.target.closest("[data-action]");
@@ -2387,6 +2719,10 @@
     document.addEventListener("compositionend", (ev) => { if (ev.target.id === "providerSearch" || ev.target.dataset.modelSearch) ev.target.dispatchEvent(new Event("input", {bubbles: true})); });
     document.addEventListener("change", (ev) => {
       const t = ev.target;
+      if (t && t.dataset && t.dataset.action === "chain-pos-input") {
+        commitChainPosition(t);
+        return;
+      }
       if (t && t.dataset && t.dataset.action === "expose-toggle") {
         onAction("expose-toggle", t).catch((e) => toast(e.message || "保存失败", "err"));
         return;
@@ -2402,6 +2738,7 @@
         if (S.taskHub.roles[index]) S.taskHub.roles[index].model = t.value;
       }
     });
+    bindChainDrag();
     $("#scrim").addEventListener("click", closeDrawer);
     $("#modalWrap").addEventListener("click", (ev) => { if (ev.target.id === "modalWrap") closeModal(); });
     document.addEventListener("wheel", (ev) => {
@@ -2412,8 +2749,13 @@
       if (ev.deltaY > 0 && panel.scrollTop + panel.clientHeight >= panel.scrollHeight - 1) ev.preventDefault();
       else if (ev.deltaY < 0 && panel.scrollTop <= 0) ev.preventDefault();
     }, {passive: false});
-    window.addEventListener("scroll", () => { if (S.view) S.viewScroll[currentPage()] = window.scrollY; }, {passive: true});
+    $("#viewRoot").addEventListener("scroll", () => { if (S.view) S.viewScroll[currentPage()] = $("#viewRoot").scrollTop; }, {passive: true});
     document.addEventListener("keydown", (ev) => {
+      if (ev.target && ev.target.dataset && ev.target.dataset.action === "chain-pos-input") {
+        if (ev.key === "Enter" && !ev.isComposing) { ev.preventDefault(); ev.target.blur(); }
+        else if (ev.key === "Escape") { ev.preventDefault(); ev.target.value = String(Number(ev.target.dataset.index) + 1); ev.target.blur(); }
+        return;
+      }
       if (ev.target.id === "pgSearch" && ev.key === "Enter" && !ev.isComposing) {
         $(".model-selection-panel .picker-option")?.click();
         return;

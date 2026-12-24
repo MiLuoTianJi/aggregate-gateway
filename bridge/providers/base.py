@@ -713,6 +713,21 @@ class ProviderManager:
 
     def set_routing_policy(self, updates):
         routing = self.settings.setdefault("routing", {})
+        if "unifiedModel" in updates:
+            raw = str(updates.get("unifiedModel") or "").strip().lower()
+            clean = re.sub(r"[^a-z0-9._-]", "-", raw)
+            clean = re.sub(r"-+", "-", clean).strip("-._")[:60]
+            if not clean:
+                raise ProviderError("统一模型名称只能包含字母、数字、点、下划线或短横线（1-60 字符）。",
+                                    code="bad_unified_name", status=400)
+            if clean in ("auto", "free"):
+                raise ProviderError("auto 和 free 是内置路由名称，请换一个统一模型名称。",
+                                    code="reserved_model_name", status=400)
+            existing = {m.get("publicId") for m in self.public_models(include_disabled=True)}
+            if clean in existing:
+                raise ProviderError("该名称与已有模型 ID 冲突，请换一个名称。",
+                                    code="reserved_model_name", status=400)
+            routing["unifiedModel"] = clean
         for key in ("enabled", "preferFree", "allowPaidFallback", "maxAttempts", "freeRouting"):
             if key in updates:
                 routing[key] = updates[key]
