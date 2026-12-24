@@ -1,0 +1,11 @@
+cryptography>=42
+pyyaml>=6
+tomlkit>=0.12
+qrcode>=7.4
+# 打包可执行文件时需要
+pyinstaller>=6.10
+# 桌面版窗口（Windows 使用系统 WebView2，macOS 使用 WKWebView；源码运行可继续使用浏览器）
+pywebview>=5.4
+# macOS 原生桌面窗口后端（pywebview cocoa）
+pyobjc-framework-Cocoa>=10.0; sys_platform == "darwin"
+pyobjc-framework-WebKit>=10.0; sys_platform == "darwin"

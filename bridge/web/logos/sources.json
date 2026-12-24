@@ -1,0 +1,326 @@
+{
+  "workbuddy": {
+    "file": "workbuddy.svg",
+    "site": "https://www.workbuddy.cn/",
+    "source": "https://assets.workbuddy.cn/web/workbuddy/1ef47e109a5c2259c35d9a5de476f872b254f603/assets/logo.svg",
+    "sha256": "10ccbc099e7bc3d5ff12c315c4edd7b21386aa7166c1ec19997b3d55010d5c7d",
+    "checkedAt": "2026-12-18"
+  },
+  "trae": {
+    "file": "trae.png",
+    "site": "https://www.trae.cn/",
+    "source": "https://lf-cdn.trae.com.cn/obj/trae-com-cn/trae_website_prod_cn/favicon.png",
+    "sha256": "49d523938a22af5a70dd79923725df38674823026e2f917e76337319969f4af4",
+    "checkedAt": "2026-12-18"
+  },
+  "qoder": {
+    "file": "qoder.svg",
+    "site": "https://qoder.com/",
+    "source": "https://qoder.com/favIcon.svg",
+    "sha256": "5e1843cb50c4613855024453e76d5c06d2ca5562efebc12b4fcd80cf9ece1dd0",
+    "checkedAt": "2026-12-18"
+  },
+  "openai": {
+    "file": "openai.svg",
+    "site": "https://openai.com/",
+    "source": "https://openai.com/favicon.svg",
+    "sha256": "ed615b8fd9703863918daae6106396a42926fd167abc1bcad4aca860ff0f7ba6",
+    "checkedAt": "2026-12-18"
+  },
+  "anthropic": {
+    "file": "anthropic.ico",
+    "site": "https://www.anthropic.com/",
+    "source": "https://www.anthropic.com/favicon.ico",
+    "sha256": "45fa55283b0671b71451d4e067932e3d4ae57eeb7b59582c4c3c1ab21558b0a4",
+    "checkedAt": "2026-12-18"
+  },
+  "gemini": {
+    "file": "gemini.ico",
+    "site": "https://geminicli.com/",
+    "source": "https://geminicli.com/favicon.ico",
+    "sha256": "a65560d53f5e24d769d37ecf27bb63316da2f796eb983d301cf05ecc1e2ed28d",
+    "checkedAt": "2026-12-18"
+  },
+  "qwen": {
+    "file": "qwen.ico",
+    "site": "https://qwen.ai/",
+    "source": "https://qwen.ai/favicon.ico",
+    "sha256": "a4f6d6a61279420641a637ec7bf77769057fd0da4057e67e954650c4e337d452",
+    "checkedAt": "2026-12-18"
+  },
+  "kimi": {
+    "file": "kimi.ico",
+    "site": "https://www.kimi.com/",
+    "source": "https://www.kimi.com/favicon.ico",
+    "sha256": "df91c1ecf1d4894cf05845cdce44549ed3ccca3478b97a70972d1bc82ac4f2d1",
+    "checkedAt": "2026-12-18"
+  },
+  "zhipu": {
+    "file": "zhipu.png",
+    "site": "https://bigmodel.cn/",
+    "source": "https://bigmodel.cn/static/images/favicon.png",
+    "sha256": "94ff9c00af67774e5178428942a6e0a9952c7e2f3aba4c25f3b05c782841ee4c",
+    "checkedAt": "2026-12-18"
+  },
+  "deepseek": {
+    "file": "deepseek.ico",
+    "site": "https://www.deepseek.com/",
+    "source": "https://www.deepseek.com/favicon.ico",
+    "sha256": "30a4420e6e4dcb17fd7de560c5004346c2bc8cd971d2d5f5ee15326603e51321",
+    "checkedAt": "2026-12-18"
+  },
+  "ollama": {
+    "file": "ollama.png",
+    "site": "https://ollama.com/",
+    "source": "https://ollama.com/public/icon-16x16.png",
+    "sha256": "7dcf96f6fd93e190b46ccba5145d8e14f0fd52dc6f36c7a864e4d388c7ab3d88",
+    "checkedAt": "2026-12-18"
+  },
+  "lmstudio": {
+    "file": "lmstudio.png",
+    "site": "https://lmstudio.ai/",
+    "source": "https://lmstudio.ai/assets/marketing/logo-192x192.png",
+    "sha256": "e79ff2ac0fece5c0a76fcb8b20a29226794d11824ee7c7a2f521dcde0f88e12b",
+    "checkedAt": "2026-12-18"
+  },
+  "doubao": {
+    "file": "doubao.png",
+    "site": "https://www.doubao.com/",
+    "source": "https://lf-flow-web-cdn.doubao.com/obj/flow-doubao/doubao/doubao_avatar_red_favicon_v2.png",
+    "sha256": "bbf243e04f062d2cb0b651bbc3f4d90bc14d3b5b9d432ee25be288e6cd0b1f7a",
+    "checkedAt": "2026-12-18"
+  },
+  "volcengine": {
+    "file": "volcengine.png",
+    "site": "https://www.volcengine.com/",
+    "source": "https://portal.volccdn.com/obj/volcfe/misc/favicon.png",
+    "sha256": "187b85612796c9def2a0f328538bf249fd62d549379b44a68ed9fa949b531b9f",
+    "checkedAt": "2026-12-18"
+  },
+  "qianwen": {
+    "file": "qianwen.png",
+    "site": "https://www.qianwen.com/",
+    "source": "https://img.alicdn.com/imgextra/i2/O1CN01taBbMS1CfyJoOt0lB_!!6000000000109-2-tps-80-80.png",
+    "sha256": "cd9390bc4209c319121d111f3a1f535b3c7dd909b8f860d41acc9744138d58df",
+    "checkedAt": "2026-12-18"
+  },
+  "minimax": {
+    "file": "minimax.ico",
+    "site": "https://www.minimax.io/",
+    "source": "https://www.minimax.io/favicon.ico",
+    "sha256": "43ce4c9b9e627b391a116cd5da09e4c062d9c4e3d585509c65a4a3d16f386256",
+    "checkedAt": "2026-12-18"
+  },
+  "siliconflow": {
+    "file": "siliconflow.png",
+    "site": "https://siliconflow.cn/",
+    "source": "https://siliconflow.cn/favicon.ico",
+    "sha256": "34b69206516f4f999c5fd6b4e41171dd2d356248ec13f6136e098c416319ae68",
+    "checkedAt": "2026-12-18"
+  },
+  "openrouter": {
+    "file": "openrouter.png",
+    "site": "https://openrouter.ai/",
+    "source": "https://openrouter.ai/favicon/glyph.png",
+    "sha256": "e6ce76bf956ac68569a7b1456fe0310fb9cc22bc1bc0fd8defd5daae099480b8",
+    "checkedAt": "2026-12-18"
+  },
+  "groq": {
+    "file": "groq.ico",
+    "site": "https://groq.com/",
+    "source": "https://groq.com/favicon.ico",
+    "sha256": "945268e4ed2640dcad9667a598323e572f50a9065928399f465d43cdd0c6aa57",
+    "checkedAt": "2026-12-18"
+  },
+  "mistral": {
+    "site": "https://mistral.ai/",
+    "fallback": true
+  },
+  "together": {
+    "file": "together.png",
+    "site": "https://www.together.ai/",
+    "source": "https://cdn.prod.website-files.com/69654e88dce9154b5f1206dd/699e382b218f39bfa0a115d9_favicon.png",
+    "sha256": "2c02a5d635eae4f63153e9eacb24e001e21f84a4b667a5925f120c1492c58f30",
+    "checkedAt": "2026-12-18"
+  },
+  "xai": {
+    "site": "https://x.ai/",
+    "fallback": true
+  },
+  "github": {
+    "file": "github.png",
+    "site": "https://github.com/",
+    "source": "https://github.com/fluidicon.png",
+    "sha256": "1bedd6a1948971f07970414717012503805309f25af0b2c542dbc3524b5880e9",
+    "checkedAt": "2026-12-18"
+  },
+  "cursor": {
+    "file": "cursor.ico",
+    "site": "https://cursor.com/",
+    "source": "https://cursor.com/marketing-static/favicon-light.ico",
+    "sha256": "bfef6274a469b9888cee38f095aa659bf4d11d96651596a3805f91dc0cbf4dd7",
+    "checkedAt": "2026-12-18"
+  },
+  "windsurf": {
+    "file": "windsurf.svg",
+    "site": "https://windsurf.com/",
+    "source": "https://windsurf.com/favicon.svg",
+    "sha256": "0aea67d09906da60df8fd54402b900991fd3dbc5032ade91e726e7d46eb41be8",
+    "checkedAt": "2026-12-18"
+  },
+  "augment": {
+    "file": "augment.svg",
+    "site": "https://www.augmentcode.com/",
+    "source": "https://www.augmentcode.com/favicon.svg",
+    "sha256": "5151bb83fc6ee1f848f183923f25ea92fc2125ec0e7495e2a55b47dc4fd10e81",
+    "checkedAt": "2026-12-18"
+  },
+  "tabnine": {
+    "site": "https://www.tabnine.com/",
+    "fallback": true
+  },
+  "zed": {
+    "file": "zed.png",
+    "site": "https://zed.dev/",
+    "source": "https://zed.dev/favicon_black_16.png",
+    "sha256": "58b9df947e48ac31f953589d0afbf5924e227539c971aa29d789562104599c09",
+    "checkedAt": "2026-12-18"
+  },
+  "antigravity": {
+    "file": "antigravity.svg",
+    "site": "https://antigravity.google/",
+    "source": "https://antigravity.google/favicon.svg",
+    "sha256": "de7911c3d206a3d2fe3d5b4e76e84b185c581d7a259406f64db247b5b824f02e",
+    "checkedAt": "2026-12-18"
+  },
+  "manus": {
+    "file": "manus.ico",
+    "site": "https://manus.im/",
+    "source": "https://manus.im/favicon.ico?favicon.0xxlzaf8ul9ey.ico",
+    "sha256": "e029a28515ee5f34e8442c48e8beb7c27f78da76aeecd4b2c1d29eb601e91d32",
+    "checkedAt": "2026-12-18"
+  },
+  "iflow": {
+    "file": "iflow.png",
+    "site": "https://iflow.cn/",
+    "source": "https://img.alicdn.com/imgextra/i4/O1CN01yBfg3x1iNi4YggwIt_!!6000000004401-2-tps-72-72.png",
+    "sha256": "990d1032ea7e66f8550581e4bb0980a90dcaf996a1de75d4272ab14220412f36",
+    "checkedAt": "2026-12-18"
+  },
+  "perplexity": {
+    "site": "https://www.perplexity.ai/",
+    "fallback": true
+  },
+  "nvidia": {
+    "file": "nvidia.ico",
+    "site": "https://www.nvidia.com/",
+    "source": "https://www.nvidia.com/favicon.ico",
+    "sha256": "bedcb14e0470ff8abe26405a630e9604ac4fa581b385a7cfb00420c22f541b6e",
+    "checkedAt": "2026-12-18"
+  },
+  "modelscope": {
+    "file": "modelscope.ico",
+    "site": "https://modelscope.cn/",
+    "source": "https://cdn.modelscope.cn/static/favicon.ico",
+    "sha256": "3b6b142e048523118878bec4eba9489e8de54ae8308d1c61f6b2a9ee7852e74f",
+    "checkedAt": "2026-12-18"
+  },
+  "tencent": {
+    "file": "tencent.ico",
+    "site": "https://cloud.tencent.com/",
+    "source": "https://cloudcache.tencent-cloud.com/qcloud/favicon.ico?t=201902181234",
+    "sha256": "5171df10b79863d76d591705e52b93b4c5295e64d874e41fca5ecac351f5f45e",
+    "checkedAt": "2026-12-18"
+  },
+  "baidu": {
+    "file": "baidu.ico",
+    "site": "https://qianfan.cloud.baidu.com/",
+    "source": "https://bce.bdstatic.com/img/newfavicon.ico",
+    "sha256": "fe0756fc591ed4985144cd9f61784036b1ca2bc1ed3665ad08cd2f5d626d0e77",
+    "checkedAt": "2026-12-18"
+  },
+  "spark": {
+    "file": "spark.ico",
+    "site": "https://xinghuo.xfyun.cn/",
+    "source": "https://xinghuo.xfyun.cn/spark-icon.ico",
+    "sha256": "3d1f9028222ae204eac15b7a096ecb38f8999edcb502e42211888c2eca749ec8",
+    "checkedAt": "2026-12-18"
+  },
+  "coze": {
+    "file": "coze.png",
+    "site": "https://www.coze.cn/",
+    "source": "https://lf-lite-trae.toscdn.com/obj/coze-web-cn/coze-space/static/favicon3.ico",
+    "sha256": "c789a44762efbf40b7caff0cc83287c4e5aeb945704049fe832a024ee2b3e6f0",
+    "checkedAt": "2026-12-18"
+  },
+  "copilot": {
+    "site": "https://copilot.microsoft.com/",
+    "fallback": true
+  },
+  "codebuddy": {
+    "file": "codebuddy.svg",
+    "site": "https://www.codebuddy.cn/",
+    "source": "https://download.codebuddy.cn/web/website/1ef47e109a5c2259c35d9a5de476f872b254f603/assets/logo.svg",
+    "sha256": "149baa45b9f9370c15f20d599afe381aa138e4fc13acf503f435c571ac93ecf5",
+    "checkedAt": "2026-12-18"
+  },
+  "qwenwork": {
+    "file": "qwenwork.png",
+    "site": "https://qwenwork.cn/",
+    "source": "https://img.alicdn.com/imgextra/i2/O1CN01825rqS1WWcYV9XzP0_!!6000000002796-2-tps-32-32.png",
+    "sha256": "1ccbe3a984405d135c53f51156292b959239bf13f67c3a7e5049eb9466a91408",
+    "checkedAt": "2026-12-18"
+  },
+  "comate": {
+    "file": "comate.ico",
+    "site": "https://comate.baidu.com/",
+    "source": "https://comate.baidu.com/favicon.ico",
+    "sha256": "4abe7a918865bced3edfd1602e106b761463bbfd1c8410e2bd3ec96d146c933f",
+    "checkedAt": "2026-12-18"
+  },
+  "aider": {
+    "site": "https://aider.chat/",
+    "fallback": true
+  },
+  "kiro": {
+    "file": "kiro.ico",
+    "site": "https://kiro.dev/",
+    "source": "https://kiro.dev/favicon.ico",
+    "sha256": "346572933d4d417c0050c112c7f20bcb8f1d3e20aa82fbe63eca38ad26399dd6",
+    "checkedAt": "2026-12-18"
+  },
+  "replit": {
+    "site": "https://replit.com/",
+    "fallback": true
+  },
+  "cline": {
+    "file": "cline.png",
+    "site": "https://cline.bot/",
+    "source": "https://cline.bot/assets/branding/favicons/favicon-16x16.png",
+    "sha256": "6af705b1f15028529f0f28167ddf5edddd4f2c6dcd962fad3dbc8dded5693c7e",
+    "checkedAt": "2026-12-18"
+  },
+  "roo-code": {
+    "site": "https://roocode.com/",
+    "fallback": true
+  },
+  "continue": {
+    "file": "continue.png",
+    "site": "https://www.continue.dev/",
+    "source": "https://www.continue.dev/favicon.png",
+    "sha256": "0476a2b1781547d4937a39036a67098cb0d7837d7750ae28443b79f8d38a17c5",
+    "checkedAt": "2026-12-18"
+  },
+  "amazon-q": {
+    "file": "amazon-q.ico",
+    "site": "https://aws.amazon.com/q/developer/",
+    "source": "https://a0.awsstatic.com/libra-css/images/site/fav/favicon.ico",
+    "sha256": "1dc902bf12f36533773b6e0399ca6dcfe2e19b88c7d1c3d9f211a4082d28d219",
+    "checkedAt": "2026-12-18"
+  },
+  "opencode": {
+    "file": "opencode.svg",
+    "site": "https://opencode.ai/",
+    "source": "local"
+  }
+}
