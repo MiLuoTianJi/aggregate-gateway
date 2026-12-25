@@ -307,7 +307,8 @@ class AgentGroupTest(unittest.TestCase):
         page.locator('[data-action="reset-filters"]').click()
         expect(self.beta).to_have_attribute('aria-expanded', 'false')
         page.locator('.nav-item[data-view="playground"]').click()
-        expect(page.locator('[data-action="pg-run"]')).to_be_disabled()
+        # Playground can test any connected & enabled model even when not exposed
+        expect(page.locator('[data-action="pg-run"]')).to_be_enabled()
 
     def test_playground_drawer_search_and_polling(self):
         page = self.page

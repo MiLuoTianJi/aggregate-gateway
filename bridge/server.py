@@ -864,8 +864,22 @@ class BridgeServer:
         if not model or not prompt:
             raise ProviderError("请选择模型并输入测试内容。", "bad_request")
         started = time.time()
-        completion = self.router.chat({"model": model, "messages": [{"role": "user", "content": prompt}],
-                                       "max_tokens": int(body.get("max_tokens") or 512), "temperature": 0.3})
+        direct = None
+        if model != "free" and "/" in model:
+            key, model_id = model.split("/", 1)
+            provider = self.manager.get(key)
+            item = next((m for m in (provider.state.get("models") or []) if m.get("id") == model_id), None) if provider else None
+            if provider and provider.state.get("status") == "connected" and item and item.get("enabled", True) and item.get("callable", True) is not False:
+                direct = (provider, model_id)
+        if direct:
+            provider, model_id = direct
+            payload = self.router.prepare_chat_payload({"messages": [{"role": "user", "content": prompt}],
+                                                       "max_tokens": int(body.get("max_tokens") or 512),
+                                                       "temperature": 0.3}, provider, model_id, model)
+            completion = provider.chat(payload, model_id)
+        else:
+            completion = self.router.chat({"model": model, "messages": [{"role": "user", "content": prompt}],
+                                           "max_tokens": int(body.get("max_tokens") or 512), "temperature": 0.3})
         choice = (completion.get("choices") or [{}])[0]
         message = choice.get("message") or {}
         result = {

@@ -1240,8 +1240,9 @@
   function connectedModelProviders(models) {
     return providers().filter((p) => p.status === "connected" && models.some((m) => m.provider === p.key));
   }
+  // 测试台可测所有已连接且启用的模型（不要求先在「对外暴露」中公开）。
   function directModels() {
-    return (S.data?.models || []).filter((m) => m.exposed && m.enabled && m.callable !== false);
+    return (S.data?.models || []).filter((m) => m.enabled && m.callable !== false);
   }
   function ensurePlaygroundSelection(models) {
     const pg = S.pg;
@@ -1250,7 +1251,10 @@
       if (!models.some((m) => m.provider === pg.provider)) pg.provider = models[0].provider;
       return {publicId: "free", name: "免费模型自动路由", free: true};
     }
-    const selected = models.find((m) => m.publicId === pg.model) || models.find((m) => m.provider === pg.provider) || models[0];
+    const exposed = models.filter((m) => m.exposed);
+    const pool = exposed.length ? exposed : models;
+    const selected = pool.find((m) => m.publicId === pg.model) || models.find((m) => m.publicId === pg.model) ||
+      pool.find((m) => m.provider === pg.provider) || models.find((m) => m.provider === pg.provider) || pool[0];
     pg.model = selected.publicId;
     pg.provider = selected.provider;
     return selected;
@@ -1292,7 +1296,7 @@
     html += "</div></div>";
     const freeOn = ((S.data && S.data.routing && S.data.routing.policy) || {}).freeRouting !== false;
     html += '<div class="form-row"><div class="free-quick"><span>自动路由优先免费</span><button type="button" class="switch' + (freeOn ? " on" : "") + '" data-action="pg-toggle-free" role="switch" aria-checked="' + freeOn + '" aria-label="自动路由优先免费"></button><b class="free-state">' + (freeOn ? "已开启" : "已关闭") + '</b><button type="button" class="btn soft sm' + (pg.model === "free" ? " active" : "") + '" data-action="pg-free"' + (hasFree ? '' : ' disabled title="暂无对外可见的免费模型"') + '>使用免费模型</button></div>';
-    html += '<label>选择模型</label><div class="model-picker model-picker-second"><button type="button" class="model-picker-trigger" data-action="pg-toggle-model" aria-expanded="' + (pg.modelsOpen ? "true" : "false") + '" title="' + esc(selected ? modelDescription(selected) : "") + '"><span>' + (selected ? '<span class="picker-selected-name"><b>' + esc(modelDisplayName(selected)) + '</b>' + modelPrice(selected) + '</span><small>' + esc(selected.publicId) + '</small>' : '<span class="picker-placeholder">请先选择 Agent</span>') + '</span><i>⌄</i></button><div class="model-picker-hint">' + (pg.model === "free" ? '使用 free 自动选择免费模型，点击上方模型可改回手动选择' : (currentAgent ? '仅显示 ' + esc(currentAgent.name) + ' 对外可见的模型' : '请先连接 Agent，并在「对外暴露」中勾选模型')) + '</div></div></div>';
+    html += '<label>选择模型</label><div class="model-picker model-picker-second"><button type="button" class="model-picker-trigger" data-action="pg-toggle-model" aria-expanded="' + (pg.modelsOpen ? "true" : "false") + '" title="' + esc(selected ? modelDescription(selected) : "") + '"><span>' + (selected ? '<span class="picker-selected-name"><b>' + esc(modelDisplayName(selected)) + '</b>' + modelPrice(selected) + '</span><small>' + esc(selected.publicId) + '</small>' : '<span class="picker-placeholder">请先选择 Agent</span>') + '</span><i>⌄</i></button><div class="model-picker-hint">' + (pg.model === "free" ? '使用 free 自动选择免费模型，点击上方模型可改回手动选择' : (currentAgent ? '显示 ' + esc(currentAgent.name) + ' 的全部已启用模型（未公开的也能直接测试）' : '请先连接 Agent')) + '</div></div></div>';
     if (pg.modelsOpen && currentAgent) {
       const matches = models.filter((m) => m.provider === currentAgent.key && matchesModel(m) && (!S.pgFreeOnly || isFreeModel(m)));
       const pgFreeCount = models.filter((m) => m.provider === currentAgent.key && isFreeModel(m)).length;
@@ -1354,7 +1358,8 @@
     const g = gateway();
     const base = g.baseUrl || "http://127.0.0.1:18792/v1";
     const key = g.apiKey || "";
-    const models = directModels();
+    // 接入指南给外部客户端用，只列真正对外可见的模型。
+    const models = (S.data?.models || []).filter((m) => m.exposed && m.enabled && m.callable !== false);
     if (!models.some((m) => m.publicId === S.guideModel)) S.guideModel = models[0]?.publicId || "";
     const sn = guideSnippets();
     const tabs = [["openai", "OpenAI 兼容"], ["codex", "Codex"], ["claude", "Claude Code"], ["cherry", "Cherry Studio"], ["curl", "cURL"]];
@@ -2667,7 +2672,7 @@
       await runPlayground();
     } else if (action === "codex-apply") {
       const model = S.guideModel;
-      if (!model || !directModels().some((m) => m.publicId === model)) { toast("请先选择对外可见的模型", "err"); return; }
+      if (!model || (model !== "free" && !directModels().some((m) => m.publicId === model))) { toast("请先选择模型", "err"); return; }
       try {
         const r = await api("/api/codex/apply", "POST", { model });
         toast("已配置 Codex，请重启 Codex");
