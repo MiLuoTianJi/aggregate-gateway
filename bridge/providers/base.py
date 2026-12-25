@@ -339,6 +339,7 @@ class ProviderManager:
         self.settings.setdefault("dynamicProviders", {})
         for provider in load_dynamic_providers(self.store, self.settings):
             self.providers[provider.key] = provider
+        self.settings.setdefault("customProviders", {})
         self.settings.setdefault("routing", {})
         self.route_events = self.store.load_routing_events()
 
@@ -347,16 +348,35 @@ class ProviderManager:
         return provider
 
     def remove(self, key):
-        provider = self.providers.pop(key, None)
-        if provider and provider.integration == "registered":
-            self.settings.get("registeredAgents", {}).pop(key, None)
+        provider = self.providers.get(key)
+        if provider is None:
+            return None
+        if provider.builtin:
+            return None
+        self.providers.pop(key, None)
+        changed = False
+        for bag in ("registeredAgents", "customProviders", "dynamicProviders", "providers"):
+            if key in (self.settings.get(bag) or {}):
+                self.settings.get(bag, {}).pop(key, None)
+                changed = True
+        # Clean references so deleted models never linger in the unified chain or exposure whitelist.
+        prefix = key + "/"
+        chain = self.route_chain()
+        kept_chain = [ref for ref in chain if ref != key and not ref.startswith(prefix)]
+        if kept_chain != chain:
+            self.settings["routeChain"] = {"models": kept_chain}
+            changed = True
+        expo = self.exposure()
+        kept_models = [ref for ref in expo["models"] if ref != key and not ref.startswith(prefix)]
+        if kept_models != expo["models"]:
+            self.settings["exposure"]["models"] = kept_models
+            changed = True
+        if self.settings.get("defaultModel") == key or str(self.settings.get("defaultModel") or "").startswith(prefix):
+            self.settings["defaultModel"] = ""
+            changed = True
+        if changed:
             self.store.save_settings(self.settings)
-            return provider
-        if provider and not provider.builtin:
-            self.settings.get("providers", {}).pop(key, None)
-            self.settings.get("customProviders", {}).pop(key, None)
-            self.store.save_settings(self.settings)
-            self.store.clear_secrets(key)
+        self.store.clear_secrets(key)
         return provider
 
     def get(self, key):

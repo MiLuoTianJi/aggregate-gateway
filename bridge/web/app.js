@@ -824,6 +824,7 @@
       (busy ? "读取中…" : connected ? "重新读取" : "读取登录信息") + "</button>";
     if (connected) html += '<button class="btn ghost sm provider-expand-btn" data-action="provider-expand" data-key="' + esc(p.key) + '" aria-expanded="' + (expanded ? "true" : "false") + '">' + (expanded ? "收起模型与用量" : "模型与用量") + "</button>";
     html += '<span class="spacer"></span>';
+    if (!p.builtin) html += '<button class="btn icon soft" data-action="delete-custom" data-key="' + esc(p.key) + '" title="删除服务" aria-label="删除 ' + esc(p.name) + '">✕</button>';
     html += '<button class="btn icon soft" data-action="open" data-key="' + esc(p.key) + '" title="查看详情">' + ICONS.info + "</button>";
     html += "</div>";
     html += "</article>";
@@ -1828,6 +1829,8 @@
     if (isCustom) {
       html += '<div class="field"><label>认证头</label><input class="mono" id="f-authHeader" placeholder="Authorization" value="' + esc((meta.authHeader || "Authorization")) + '"></div>';
       html += '<div class="field"><label>认证前缀</label><input class="mono" id="f-authPrefix" placeholder="Bearer " value="' + esc(meta.authPrefix ?? "Bearer ") + '"></div>';
+      html += '<div class="field"><label>Codex 客户端兼容 <small>可选</small></label><label class="inline-check"><input type="checkbox" id="f-codexCompat"' + (meta.codexCompat ? ' checked' : '') + '> 转发时附带 <code>originator: codex_cli_rs</code> 请求头</label>' +
+        '<div class="hint">部分中转站只允许 Codex 客户端调用，会拒绝网关默认请求（返回 403「仅支持官方交互式编程客户端」）。勾选后自动带上该头；遇到这类 403 网关也会自动识别并重试、成功后记住。</div></div>';
     }
     const modelSmall = isQoder || isCustom ? "留空尝试读取 /models" : isLocal ? "可选 · 留空读取本机模型" : isApiKey ? "可选 · 留空读取 /models" : "可选 · 手动补充";
     const modelHint = isQoder || isCustom ? "若 /models 不可用，请在这里填写模型 ID，至少填一个。" : isLocal ? "留空会读取本机服务的 /v1/models；Ollama 旧版会自动回退到 /api/tags。" : isApiKey ? "留空会读取 /models；若接口不支持，请在这里填写至少一个模型 ID。" : "手动填写的模型会追加到自动读取的模型列表后面。";
@@ -1870,12 +1873,19 @@
       withScrollPreserved(() => { $("#drawer").innerHTML = html; });
       return;
     }
+    const isCatalogDrawer = isCatalog(p);
+    const drActions = isCatalogDrawer ? '' : '<div class="dr-toolbar">' +
+      '<button class="btn ghost sm" data-action="choose" data-key="' + esc(p.key) + '">选择路径</button>' +
+      (p.family === "custom" ? '' : '<button class="btn soft sm" data-action="open-login" data-key="' + esc(p.key) + '">' + ICONS.qr + '扫码登录</button>') +
+      '<button class="btn ghost sm" data-action="connect" data-key="' + esc(p.key) + '">重新获取登录信息</button>' +
+      (p.builtin ? '<button class="btn ghost sm" data-action="disconnect" data-key="' + esc(p.key) + '">断开连接</button>' : '<button class="btn danger sm" data-action="delete-custom" data-key="' + esc(p.key) + '">删除服务</button>') +
+      '</div>';
     html += '<div class="dr-tabs">' +
       '<button class="dr-tab' + (tab === "plan" ? " active" : "") + '" data-action="drawer-tab" data-tab="plan">账号与套餐</button>' +
       '<button class="dr-tab' + (tab === "models" ? " active" : "") + '" data-action="drawer-tab" data-tab="models">模型</button>' +
       '<button class="dr-tab' + (tab === "manual" ? " active" : "") + '" data-action="drawer-tab" data-tab="manual">手动配置</button>' +
       '<button class="dr-tab' + (tab === "diag" ? " active" : "") + '" data-action="drawer-tab" data-tab="diag">诊断</button>' +
-      "</div>";
+      "</div>" + drActions;
     html += '<div class="dr-body">';
     if (tab === "plan") {
       if (p.status === "connected") {
@@ -1912,18 +1922,8 @@
         html += '<div class="form-actions"><button class="btn primary sm" data-action="refresh" data-key="' + esc(p.key) + '">' + ICONS.refresh + "刷新套餐与模型</button></div></div></div>";
         if (p.meta && p.meta.capabilityNote) html += '<div class="callout">' + ICONS.info + "<div>" + esc(p.meta.capabilityNote) + "</div></div>";
         if (p.meta && p.meta.note) html += '<div class="callout">' + ICONS.info + "<div>" + esc(p.meta.note) + "</div></div>";
-        html += '<div class="dr-section"><h4>操作</h4><div class="form-actions">' +
-          '<button class="btn ghost sm" data-action="choose" data-key="' + esc(p.key) + '">选择程序路径</button>' +
-          '<button class="btn soft sm" data-action="open-login" data-key="' + esc(p.key) + '">' + ICONS.qr + "扫码登录</button>" +
-          '<button class="btn ghost sm" data-action="connect" data-key="' + esc(p.key) + '">重新读取登录信息</button>' +
-          '<button class="btn ghost sm" data-action="manual" data-key="' + esc(p.key) + '">手动配置</button>' +
-          (p.builtin ? '<button class="btn danger sm" data-action="disconnect" data-key="' + esc(p.key) + '">断开连接</button>' : '<button class="btn danger sm" data-action="delete-custom" data-key="' + esc(p.key) + '">删除该服务</button>') +
-          "</div></div>";
       } else {
         html += '<div class="dr-section"><h4>连接状态</h4><div class="' + (p.status === "error" ? "pc-error" : "note") + '">' + esc(p.error || (p.meta && p.meta.scan && p.meta.scan.detail) || "尚未连接。") + "</div></div>";
-        html += '<div class="form-actions"><button class="btn ghost sm" data-action="choose" data-key="' + esc(p.key) + '">选择程序路径</button><button class="btn primary" data-action="open-login" data-key="' + esc(p.key) + '">' + ICONS.qr + "扫码登录</button>" +
-          '<button class="btn ghost" data-action="connect" data-key="' + esc(p.key) + '">读取登录信息</button>' +
-          '<button class="btn ghost" data-action="manual" data-key="' + esc(p.key) + '">手动填写</button></div>';
       }
     } else if (tab === "models") {
       const list = p.models || [];
@@ -2009,6 +2009,8 @@
         : '<div class="field"><label>API 地址 <small>必填</small></label><input class="mono" id="m-baseUrl" placeholder="https://api.example.com/v1"></div>' +
           protocolField("m") +
           '<div class="field"><label>API Key <small>必填</small></label><input class="mono" id="m-token" type="password" placeholder="sk-..."></div>' +
+          '<div class="field"><label>Codex 客户端兼容 <small>可选</small></label><label class="inline-check"><input type="checkbox" id="m-codexCompat"> 转发时附带 <code>originator: codex_cli_rs</code> 请求头</label>' +
+          '<div class="hint">部分中转站只允许 Codex 客户端调用（返回 403「仅支持官方交互式编程客户端」）。勾选后自动带上该头；遇到这类 403 网关也会自动识别并重试、成功后记住。</div></div>' +
           '<div class="field"><label>模型 ID <small>留空时尝试读取 /models</small></label><textarea id="m-modelIds" placeholder="model-a, model-b"></textarea></div>' +
           '<details class="auth-options"><summary>高级设置 · 认证方式</summary><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="field"><label>认证头</label><input class="mono" id="m-authHeader" value="Authorization"></div>' +
           '<div class="field"><label>认证前缀</label><input class="mono" id="m-authPrefix" value="Bearer "></div></div></details>' +
@@ -2495,11 +2497,17 @@
         toast("已断开");
       });
     } else if (action === "delete-custom") {
-      if (!confirm("确定删除这个自定义服务吗？")) return;
+      const target = providerByKey(key);
+      const label = target && target.name ? target.name : key;
+      if (!confirm("确定删除服务「" + label + "」吗？\n\n会同时移除它的模型、已保存的 API Key，以及统一调用顺序和对外可见里的引用。")) return;
       await withBusy(key, async () => {
         await api("/api/providers/" + encodeURIComponent(key), "DELETE");
-        closeDrawer();
-        toast("已删除");
+        if (S.data && S.data.models) S.data.models = S.data.models.filter((m) => m.provider !== key);
+        if (S.data && S.data.providers) S.data.providers = S.data.providers.filter((p) => p.key !== key);
+        if (S.drawerKey === key) closeDrawer();
+        renderAll();
+        await refresh(true);
+        toast("已删除服务「" + label + "」");
       });
     } else if (action === "choose") {
       await withBusy(key, async () => {
@@ -2529,6 +2537,7 @@
       });
       const provider = providerByKey(key);
       if ($("#f-authPrefix")) body.authPrefix = $("#f-authPrefix").value;
+      if ($("#f-codexCompat")) body.codexCompat = $("#f-codexCompat").checked;
       const localNoKey = provider && provider.family === "local";
       const cliNoKey = provider && provider.family === "qoder" && !!body.cliPath;
       if (!body.token && !localNoKey && !cliNoKey && !(provider && provider.status === "connected")) {
@@ -2694,7 +2703,7 @@
       stopLoginPolling(); closeModal();
     } else if (action === "save-custom") {
       const val = (id) => { const node = document.getElementById(id); return node ? node.value.trim() : ""; };
-      const body = { name: val("m-name"), baseUrl: val("m-baseUrl"), protocol: val("m-protocol"), token: val("m-token"), modelIds: val("m-modelIds"), authHeader: val("m-authHeader") || "Authorization", authPrefix: document.getElementById("m-authPrefix").value, dynamic: !!(document.getElementById("m-dynamic") || {}).checked };
+      const body = { name: val("m-name"), baseUrl: val("m-baseUrl"), protocol: val("m-protocol"), token: val("m-token"), modelIds: val("m-modelIds"), authHeader: val("m-authHeader") || "Authorization", authPrefix: document.getElementById("m-authPrefix").value, dynamic: !!(document.getElementById("m-dynamic") || {}).checked, codexCompat: !!($("#m-codexCompat") || {}).checked };
       if (!body.baseUrl) { toast("请填写 API 地址", "err"); return; }
       if (!body.token) { toast("请填写 API Key", "err"); return; }
       const btn = el; btn.classList.add("busy"); btn.disabled = true;

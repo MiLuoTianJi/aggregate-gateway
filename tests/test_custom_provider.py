@@ -138,6 +138,135 @@ class CustomProviderTest(unittest.TestCase):
         self.assertEqual([m["id"] for m in state["models"]], ["relay-a"])
 
 
+class CodexOnlyRelay(BaseHTTPRequestHandler):
+    """Relay that rejects non-Codex clients unless originator=codex_cli_rs is sent."""
+    protocol_version = "HTTP/1.1"
+    received = []
+
+    def log_message(self, *_args):
+        pass
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length).decode("utf-8"))
+        CodexOnlyRelay.received.append((self.path, self.headers.get("originator"), self.headers.get("Authorization")))
+        if self.headers.get("originator") != "codex_cli_rs":
+            payload = {"error": {"code": "client_not_allowed",
+                                 "message": "本站 OpenAI 模型仅支持最新官方交互式编程客户端使用，请升级客户端至最新版本后重试",
+                                 "type": "permission_error"}}
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(403)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        events = [
+            {"type": "response.created", "response": {"id": "r1", "status": "in_progress"}},
+            {"type": "response.output_text.delta", "delta": "ok"},
+            {"type": "response.completed", "response": {"id": "r1", "status": "completed",
+             "output": [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}],
+             "usage": {"input_tokens": 3, "output_tokens": 1}}},
+        ]
+        for ev in events:
+            self.wfile.write(("data: " + json.dumps(ev) + "\n\n").encode())
+            self.wfile.flush()
+
+
+class CodexCompatTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), CodexOnlyRelay)
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="ab-codexcompat-")
+        self.store = StateStore(root=self.tmp.name)
+        self.settings = self.store.load_settings()
+        CodexOnlyRelay.received.clear()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _provider(self):
+        provider = CustomProvider(self.store, self.settings, "custom-codexonly",
+                                  {"name": "仅Codex", "endpoint": "http://127.0.0.1:%d/v1" % self.port,
+                                   "protocol": "responses", "models": "gpt-6.3-astra"})
+        state = provider.connect("manual", {"name": "仅Codex", "baseUrl": "http://127.0.0.1:%d/v1" % self.port,
+                                            "token": "sk-test", "protocol": "responses", "modelIds": "gpt-6.3-astra"})
+        self.assertEqual(state["status"], "connected", state.get("error"))
+        return provider
+
+    def test_auto_retries_with_codex_originator_and_remembers(self):
+        provider = self._provider()
+        payload = {"model": "gpt-6.3-astra", "messages": [{"role": "user", "content": "hi"}]}
+        result = provider.chat(payload, "gpt-6.3-astra")
+        self.assertEqual(result["choices"][0]["message"]["content"], "ok")
+        # First request lacked header (403), retry carried originator
+        self.assertEqual(CodexOnlyRelay.received[0][1], None)
+        self.assertEqual(CodexOnlyRelay.received[1][1], "codex_cli_rs")
+        # Remembered in session + persisted settings
+        self.assertTrue(provider.session.get("codexCompat"))
+        self.assertTrue(self.store.load_settings()["customProviders"]["custom-codexonly"].get("codexCompat"))
+        # Next call goes straight through with header, no extra 403
+        before = len(CodexOnlyRelay.received)
+        provider.chat(payload, "gpt-6.3-astra")
+        self.assertEqual(len(CodexOnlyRelay.received), before + 1)
+        self.assertEqual(CodexOnlyRelay.received[-1][1], "codex_cli_rs")
+
+    def test_manual_toggle_enables_header_without_probe(self):
+        provider = CustomProvider(self.store, self.settings, "custom-manual-compat",
+                                  {"name": "手动兼容", "endpoint": "http://127.0.0.1:%d/v1" % self.port,
+                                   "protocol": "responses", "models": "gpt-6.3-astra", "codexCompat": True})
+        state = provider.connect("manual", {"name": "手动兼容", "baseUrl": "http://127.0.0.1:%d/v1" % self.port,
+                                            "token": "sk-test", "protocol": "responses",
+                                            "modelIds": "gpt-6.3-astra", "codexCompat": True})
+        self.assertEqual(state["status"], "connected", state.get("error"))
+        provider.chat({"messages": [{"role": "user", "content": "hi"}]}, "gpt-6.3-astra")
+        self.assertEqual(len(CodexOnlyRelay.received), 1)
+        self.assertEqual(CodexOnlyRelay.received[0][1], "codex_cli_rs")
+
+    def test_plain_403_is_not_retried(self):
+        # A generic 403 (no Codex hint) must surface as-is, not be masked by a retry.
+        class Forbidden(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            hits = 0
+            def log_message(self, *_args): pass
+            def do_POST(self):
+                Forbidden.hits += 1
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                raw = json.dumps({"error": {"message": "账号无权访问", "type": "permission_error"}}).encode()
+                self.send_response(403); self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Forbidden)
+        t = threading.Thread(target=httpd.serve_forever, daemon=True); t.start()
+        self.addCleanup(lambda: (httpd.shutdown(), httpd.server_close()))
+        port = httpd.server_address[1]
+        provider = CustomProvider(self.store, self.settings, "custom-plain403",
+                                  {"name": "普通403", "endpoint": "http://127.0.0.1:%d/v1" % port,
+                                   "protocol": "responses", "models": "m"})
+        provider.connect("manual", {"name": "普通403", "baseUrl": "http://127.0.0.1:%d/v1" % port,
+                                    "token": "sk-test", "protocol": "responses", "modelIds": "m"})
+        with self.assertRaises(ProviderError) as caught:
+            provider.chat({"messages": [{"role": "user", "content": "hi"}]}, "m")
+        self.assertEqual(caught.exception.status, 403)
+        self.assertEqual(Forbidden.hits, 1)
+        self.assertFalse(provider.session.get("codexCompat"))
+
+
 class CodexConfigTest(unittest.TestCase):
     def test_apply_and_restore(self):
         with tempfile.TemporaryDirectory(prefix="ab-codex-") as tmp:
@@ -160,6 +289,58 @@ class CodexConfigTest(unittest.TestCase):
             path = os.path.join(tmp, "config.toml")
             with self.assertRaises(codex_config.ConfigError):
                 codex_config.apply_config(path, "http://example.com/v1", "m")
+
+
+class ChineseKeyDeleteTest(unittest.TestCase):
+    """Chinese-named custom providers: URL-encoded keys must work for POST and DELETE."""
+
+    def test_unicode_key_post_and_delete_cleanup(self):
+        import http.client
+        from bridge.server import BridgeServer
+
+        tmp = tempfile.TemporaryDirectory(prefix="ab-cn-del-")
+        self.addCleanup(tmp.cleanup)
+        store = StateStore(root=tmp.name)
+        manager = ProviderManager(store)
+        server = BridgeServer(store, manager, host="127.0.0.1", port=0).start()
+        self.addCleanup(server.stop)
+
+        key = "custom-星驰getway"
+        cfg = {"name": "星驰getway", "endpoint": "https://api.example.com/v1",
+               "protocol": "auto", "authHeader": "Authorization", "authPrefix": "Bearer ", "models": "m1"}
+        manager.settings["customProviders"][key] = cfg
+        p = CustomProvider(store, manager.settings, key, cfg)
+        manager.add(p)
+        # Add as route chain entry + exposure + dynamic list entry, then delete
+        manager.set_route_chain([key + "/m1", "workbuddy/x"])
+        manager.set_exposure({"mode": "selected", "models": [key + "/m1", "workbuddy/x"]})
+        store.set_secrets(key, {"apiKey": "sk-secret-123"})
+
+        conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=10)
+        token = server.admin_token
+        enc_key = __import__("urllib.parse", fromlist=["quote"]).quote(key)
+
+        # 1) POST to encoded unicode key must find provider (not 404)
+        p.connect = lambda mode="auto", manual=None: p.set_state(status="connected", models=[], error="")
+        body = json.dumps({"mode": "manual"}).encode("utf-8")
+        conn.request("POST", "/api/providers/" + enc_key + "/connect", body=body,
+                     headers={"X-Bridge-Token": token, "Content-Type": "application/json"})
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8")
+        self.assertEqual(resp.status, 200, raw)
+
+        # 2) DELETE must remove provider, secrets, exposure, route chain
+        conn.request("DELETE", "/api/providers/" + enc_key, headers={"X-Bridge-Token": token})
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8")
+        self.assertEqual(resp.status, 200, raw)
+        conn.close()
+
+        self.assertIsNone(manager.get(key))
+        self.assertNotIn(key, store.load_settings().get("customProviders", {}))
+        self.assertEqual(store.get_secrets(key), {})
+        self.assertEqual(manager.route_chain(), ["workbuddy/x"])
+        self.assertEqual(manager.exposure()["models"], ["workbuddy/x"])
 
 
 if __name__ == "__main__":

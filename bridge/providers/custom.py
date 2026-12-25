@@ -19,6 +19,20 @@ _RESERVED_HEADERS = {
     "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade", "user-agent",
 }
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+# 一些中转站只放行 Codex 客户端：会检查 originator 请求头（Codex CLI 自带）。
+# 网关转发时默认不带该头，遇到这类 403 时自动补上并记住，后续请求直接复用。
+CODEX_COMPAT_HEADER = "originator"
+CODEX_COMPAT_VALUE = "codex_cli_rs"
+_CODEX_CLIENT_HINTS = ("client_not_allowed", "仅支持最新官方交互式编程客户端", "仅支持 codex", "仅支持官方 codex")
+
+
+def is_codex_client_rejection(exc):
+    """上游是否因“仅允许 Codex 客户端”而拒绝（403）。"""
+    status = getattr(exc, "status", 0) or 0
+    if status != 403:
+        return False
+    text = str(getattr(exc, "message", "") or exc).lower()
+    return any(hint in text for hint in _CODEX_CLIENT_HINTS)
 
 
 def validate_auth(name="Authorization", prefix="Bearer "):
@@ -126,13 +140,18 @@ class CustomProvider(Provider):
                 raise ProviderError("请选择有效的接口协议。", code="bad_protocol")
             if not provided_key and cfg.get("endpoint") and urls["origin"] != normalize_chat_url(cfg["endpoint"])["origin"]:
                 raise ProviderError("切换服务地址后请重新填写 API Key。", code="missing_api_key")
-            if manual.get("baseUrl") or provided_key or manual.get("name") or manual.get("protocol"):
+            codex_compat = cfg.get("codexCompat")
+            if manual.get("codexCompat") is not None:
+                codex_compat = bool(manual.get("codexCompat"))
+            if manual.get("baseUrl") or provided_key or manual.get("name") or manual.get("protocol") or manual.get("codexCompat") is not None:
                 # 显式保存
                 provider_cfg = self.settings.setdefault("customProviders", {}).setdefault(self.key, {})
                 provider_cfg.update({
                     "name": name, "endpoint": endpoint, "authHeader": header, "authPrefix": prefix,
                     "models": ",".join(model_ids), "protocol": protocol,
                 })
+                if codex_compat is not None:
+                    provider_cfg["codexCompat"] = bool(codex_compat)
                 self.store.set_secrets(self.key, {"apiKey": api_key})
                 self.store.save_settings(self.settings)
             if not model_ids:
@@ -143,7 +162,7 @@ class CustomProvider(Provider):
             models = self.apply_model_flags(models)
             effective = urls["protocol"] if protocol == "auto" else protocol
             self.session = {"apiKey": api_key, "header": header, "prefix": prefix, "urls": urls,
-                            "endpoint": endpoint, "protocol": effective}
+                            "endpoint": endpoint, "protocol": effective, "codexCompat": bool(codex_compat)}
             self.name = name
             self.state["name"] = name
             return self.set_state(
@@ -151,6 +170,7 @@ class CustomProvider(Provider):
                 account={"name": name, "uid": "", "detail": {"chat": "Chat Completions", "responses": "Responses", "auto": "自动适配"}[effective]},
                 meta={"appPath": "", "authFile": "", "baseUrl": urls["base"], "chatUrl": urls["chatUrl"],
                       "endpoint": endpoint, "authHeader": header, "authPrefix": prefix, "protocol": protocol,
+                      "codexCompat": bool(codex_compat),
                       "modelIds": self._cfg().get("models", ""),
                       "note": "费用与额度由该服务商计算。", "expiresAt": None},
             )
@@ -185,13 +205,49 @@ class CustomProvider(Provider):
         except ProviderError as exc:
             return self.fail(exc.message, code=exc.code)
 
+    def _stream_headers(self, session, codex_compat=False):
+        headers = {"Content-Type": "application/json", "Accept": "text/event-stream",
+                   session["header"]: session["prefix"] + session["apiKey"]}
+        if codex_compat:
+            headers[CODEX_COMPAT_HEADER] = CODEX_COMPAT_VALUE
+        return headers
+
+    def _remember_codex_compat(self):
+        """成功后记住：该服务只接受 Codex 客户端请求头。"""
+        self.session["codexCompat"] = True
+        try:
+            cfg = self.settings.setdefault("customProviders", {}).setdefault(self.key, {})
+            cfg["codexCompat"] = True
+            self.store.save_settings(self.settings)
+        except Exception:
+            pass
+        meta = dict(self.state.get("meta") or {})
+        meta["codexCompat"] = True
+        self.state["meta"] = meta
+
     def stream_chat(self, payload, model):
         if not self.session:
             raise ProviderError("自定义服务尚未连接。", code="not_connected", status=503)
         session = self.session
-        headers = {"Content-Type": "application/json", "Accept": "text/event-stream",
-                   session["header"]: session["prefix"] + session["apiKey"]}
-        yield from stream_compatible(payload, model, model, session["urls"], headers, session["protocol"])
+        codex_compat = bool(session.get("codexCompat"))
+        emitted = False
+        try:
+            for chunk in stream_compatible(payload, model, model, session["urls"],
+                                           self._stream_headers(session, codex_compat), session["protocol"]):
+                emitted = True
+                yield chunk
+            return
+        except ProviderError as exc:
+            if emitted or codex_compat or not is_codex_client_rejection(exc):
+                raise
+        # 上游提示“仅允许 Codex 客户端”：补上 originator 头重试，成功后记住配置。
+        marked = False
+        for chunk in stream_compatible(payload, model, model, session["urls"],
+                                       self._stream_headers(session, True), session["protocol"]):
+            if not marked:
+                marked = True
+                self._remember_codex_compat()
+            yield chunk
 
 
 def load_custom_providers(store, settings):
@@ -255,6 +311,8 @@ def create_custom_provider(manager, payload):
         "authPrefix": payload.get("authPrefix") if payload.get("authPrefix") is not None else "Bearer ",
         "models": ",".join(parse_model_ids(payload.get("modelIds") or "")),
     }
+    if payload.get("codexCompat") is not None:
+        cfg["codexCompat"] = bool(payload.get("codexCompat"))
     manager.settings.setdefault("customProviders", {})[key] = cfg
     provider = CustomProvider(manager.store, manager.settings, key, cfg)
     manager.add(provider)

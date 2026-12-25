@@ -327,7 +327,7 @@ class BridgeServer:
                 self._error(404, "未知的管理接口。", "not_found")
 
             def _handle_admin_post(self, path, body):
-                parts = [p for p in path.split("/") if p]
+                parts = [urllib.parse.unquote(p) for p in path.split("/") if p]
                 if path == "/api/tasks":
                     try:
                         self._json(202, {"task": server_self.task_hub.create(body)})
@@ -487,7 +487,7 @@ class BridgeServer:
                 self._error(404, "未知的管理接口。", "not_found")
 
             def _handle_admin_delete(self, path):
-                parts = [p for p in path.split("/") if p]
+                parts = [urllib.parse.unquote(p) for p in path.split("/") if p]
                 if len(parts) == 3 and parts[1] == "providers":
                     key = parts[2]
                     provider = server_self.manager.get(key)
@@ -763,6 +763,8 @@ class BridgeServer:
                                                "nickname", "jwt", "deviceId", "machineId", "name", "authHeader",
                                                "authPrefix", "cliPath", "protocol")
                       if body.get(k) not in (None, "")}
+            if body.get("codexCompat") is not None:
+                manual["codexCompat"] = bool(body.get("codexCompat"))
             if body.get("authPrefix") == "":
                 manual["authPrefix"] = ""
             if body.get("modelIds") is not None:
